@@ -1580,7 +1580,7 @@ class Editor(Transient):
     def body_preview_for(self, char):
         begin = next(
             (
-                preview
+                preview[char.key]
                 for key, (_command, preview) in self.body_staged.items()
                 if key[0] == "morph begin" and char.key in preview
             ),
