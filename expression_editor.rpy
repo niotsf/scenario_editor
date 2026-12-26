@@ -469,10 +469,10 @@ screen expression_editor_background_grid(ee, editor):
     style_prefix "exed"
 
     $ value = editor.background_value()
-    $ size = ee.THUMB
+    $ size = ee.ZOOM_THUMB if editor.zoomed else ee.THUMB
 
     vpgrid:
-        cols ee.COLUMNS
+        cols (ee.ZOOM_COLUMNS if editor.zoomed else ee.COLUMNS)
         spacing 4
         mousewheel True
         draggable False
@@ -480,11 +480,18 @@ screen expression_editor_background_grid(ee, editor):
         for i in editor.backgrounds():
             button:
                 padding (2, 2)
-                xysize (size + 4, size + 4)
+                xysize (size + 4, size + 70)
                 action Function(ee.do, "choose_background", i)
                 selected value == i
-                add ee.background_thumbnail(i, size)
-                text i.rpartition(" ")[2] size 12 align (1.0, 1.0) outlines [(2, "#000", 0, 0)]
+                vbox:
+                    spacing 2
+                    add ee.background_thumbnail(i, size)
+                    text i:
+                        size 10
+                        xmaximum size + 4
+                        text_align 0.5
+                        xalign 0.5
+                        outlines [(1, "#000", 0, 0)]
 
 
 screen expression_editor_audio(ee, editor, channel):
