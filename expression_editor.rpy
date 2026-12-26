@@ -263,6 +263,7 @@ screen expression_editor():
             # The grid in the center gets all the height the rest leaves over.
             side "t c b":
                 spacing 8
+                xfill True
 
                 vbox:
                     spacing 6
@@ -500,7 +501,6 @@ screen expression_editor_body(ee, editor, char):
 
     viewport:
         xfill True
-        ymaximum 420
         mousewheel True
         draggable True
         scrollbars "vertical"
