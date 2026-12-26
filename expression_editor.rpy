@@ -514,7 +514,9 @@ screen expression_editor_audio(ee, editor, channel):
             selected editor.audio_slot_key is None
 
     text "Current: " + (editor.audio_value() if editor.audio_value() != ee.core.KEEP else "none"):
-        xmaximum ee.PANEL_WIDTH - 24
+        xsize ee.PANEL_WIDTH - 24
+        layout "tex"
+        language "anywhere"
 
     hbox:
         spacing 4
@@ -543,7 +545,9 @@ screen expression_editor_audio_grid(ee, editor, channel):
                 selected value == expression
                 text label:
                     size 11
-                    xmaximum ee.THUMB
+                    xsize ee.THUMB
+                    layout "tex"
+                    language "anywhere"
                     text_align 0.5
                     xalign 0.5
                     yalign 0.5
