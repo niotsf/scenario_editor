@@ -288,6 +288,7 @@ screen expression_editor():
                     hbox:
                         box_wrap True
                         spacing 4
+                        box_wrap_spacing 6
                         textbutton "Expressions" action Function(ee.do, "select_mode", "expressions") selected editor.mode == "expressions"
                         textbutton "Outfits" action Function(ee.do, "select_mode", "outfits") selected editor.mode == "outfits"
                         textbutton "Body" action Function(ee.do, "select_mode", "body") selected editor.mode == "body"
@@ -313,7 +314,7 @@ screen expression_editor():
                     elif editor.mode == "movement" and not char:
                         text "There are no characters on screen."
                     elif editor.mode == "movement":
-                        use expression_editor_movement(ee, editor, char)
+                        null
                     elif editor.mode == "background":
                         use expression_editor_background(ee, editor)
                     else:
@@ -323,12 +324,12 @@ screen expression_editor():
                 fixed:
                     if editor.mode == "body" and char:
                         use expression_editor_body(ee, editor, char)
+                    elif editor.mode == "movement" and char:
+                        use expression_editor_movement(ee, editor, char)
                     elif editor.mode == "expressions" and char and editor.pose in poses:
                         use expression_editor_grid(ee, editor, char, poses[editor.pose])
                     elif editor.mode == "outfits" and char:
                         use expression_editor_outfits_grid(ee, editor, char)
-                    elif editor.mode == "movement" and char:
-                        use expression_editor_movement_grid(ee, editor, char)
                     elif editor.mode == "background":
                         use expression_editor_background_grid(ee, editor)
                     elif editor.mode in ("sound", "music"):
@@ -605,67 +606,77 @@ screen expression_editor_movement(ee, editor, char):
 
     viewport:
         xfill True
-        ymaximum 250
+        yfill True
         mousewheel True
         draggable True
         scrollbars "vertical"
 
         vbox:
-                    spacing 8
+            spacing 8
 
-                    text "Characters"
-                    hbox:
-                        box_wrap True
-                        spacing 4
-                        box_wrap_spacing 4
-                        for i in editor.characters:
-                            textbutton "[i.label!q]" + ("*" if editor.movement_staged_for(i) else ""):
-                                action Function(ee.do, "select", i.key)
-                                selected i is char
+            text "Characters"
+            hbox:
+                box_wrap True
+                spacing 4
+                box_wrap_spacing 4
+                for i in editor.characters:
+                    textbutton "[i.label!q]" + ("*" if editor.movement_staged_for(i) else ""):
+                        action Function(ee.do, "select", i.key)
+                        selected i is char
 
-                    text "Facing"
-                    hbox:
-                        spacing 4
-                        textbutton "Keep":
-                            action Function(ee.do, "choose_movement_facing", None)
-                            selected editor.movement_facing is None
-                        textbutton "Face left":
-                            action Function(ee.do, "choose_movement_facing", "faceleft")
-                            selected editor.movement_facing == "faceleft"
-                        textbutton "Face right":
-                            action Function(ee.do, "choose_movement_facing", "faceright")
-                            selected editor.movement_facing == "faceright"
+            text "Position"
+            hbox:
+                box_wrap True
+                spacing 4
+                box_wrap_spacing 4
+                for i in editor.movement_choices():
+                    textbutton i:
+                        action Function(ee.do, "choose_movement_position", i)
+                        selected editor.movement_position == i
 
-                    text "Custom movement"
-                    hbox:
-                        box_wrap True
-                        spacing 4
-                        box_wrap_spacing 4
-                        textbutton "None":
-                            action Function(ee.do, "choose_movement_template", None)
-                            selected editor.movement_template is None
-                        for i in editor.movement_template_names():
-                            textbutton i:
-                                action Function(ee.do, "choose_movement_template", i)
-                                selected editor.movement_template == i
+            text "Facing"
+            hbox:
+                spacing 4
+                textbutton "Keep":
+                    action Function(ee.do, "choose_movement_facing", None)
+                    selected editor.movement_facing is None
+                textbutton "Face left":
+                    action Function(ee.do, "choose_movement_facing", "faceleft")
+                    selected editor.movement_facing == "faceleft"
+                textbutton "Face right":
+                    action Function(ee.do, "choose_movement_facing", "faceright")
+                    selected editor.movement_facing == "faceright"
 
-                    text "Transition"
-                    hbox:
-                        spacing 4
-                        textbutton "Instant":
-                            action Function(ee.do, "choose_movement_transition", None)
-                            selected editor.movement_transition is None
-                        textbutton "Move":
-                            action Function(ee.do, "choose_movement_transition", "move")
-                            selected editor.movement_transition == "move"
+            text "Custom movement"
+            hbox:
+                box_wrap True
+                spacing 4
+                box_wrap_spacing 4
+                textbutton "None":
+                    action Function(ee.do, "choose_movement_template", None)
+                    selected editor.movement_template is None
+                for i in editor.movement_template_names():
+                    textbutton i:
+                        action Function(ee.do, "choose_movement_template", i)
+                        selected editor.movement_template == i
 
-                    hbox:
-                        spacing 4
-                        textbutton "Apply":
-                            action Function(ee.do, "stage_movement")
-                        textbutton "No change":
-                            action Function(ee.do, "clear_movement")
-                            sensitive editor.movement_staged_for(char)
+            text "Transition"
+            hbox:
+                spacing 4
+                textbutton "Instant":
+                    action Function(ee.do, "choose_movement_transition", None)
+                    selected editor.movement_transition is None
+                textbutton "Move":
+                    action Function(ee.do, "choose_movement_transition", "move")
+                    selected editor.movement_transition == "move"
+
+            hbox:
+                spacing 4
+                textbutton "Apply":
+                    action Function(ee.do, "stage_movement")
+                textbutton "No change":
+                    action Function(ee.do, "clear_movement")
+                    sensitive editor.movement_staged_for(char)
 
 
 screen expression_editor_background(ee, editor):
@@ -826,30 +837,3 @@ screen expression_editor_outfits_grid(ee, editor, char):
                         text_align 0.5
                         xalign 0.5
                         outlines [(1, "#000", 0, 0)]
-
-
-screen expression_editor_movement_grid(ee, editor, char):
-    style_prefix "exed"
-
-    $ size = ee.ZOOM_THUMB if editor.zoomed else ee.THUMB
-
-    vpgrid:
-        cols (ee.ZOOM_COLUMNS if editor.zoomed else ee.COLUMNS)
-        spacing 4
-        mousewheel True
-        draggable False
-        scrollbars "vertical"
-        for i in editor.movement_choices():
-            button:
-                padding (2, 2)
-                xysize (size + 4, size + 4)
-                action Function(ee.do, "choose_movement_position", i)
-                selected editor.movement_position == i
-                text i:
-                    size 12
-                    xsize size
-                    layout "tex"
-                    language "anywhere"
-                    text_align 0.5
-                    xalign 0.5
-                    yalign 0.5
