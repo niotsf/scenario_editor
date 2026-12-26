@@ -636,6 +636,19 @@ screen expression_editor_movement(ee, editor, char):
                             action Function(ee.do, "choose_movement_facing", "faceright")
                             selected editor.movement_facing == "faceright"
 
+                    text "Custom movement"
+                    hbox:
+                        box_wrap True
+                        spacing 4
+                        box_wrap_spacing 4
+                        textbutton "None":
+                            action Function(ee.do, "choose_movement_template", None)
+                            selected editor.movement_template is None
+                        for i in editor.movement_template_names():
+                            textbutton i:
+                                action Function(ee.do, "choose_movement_template", i)
+                                selected editor.movement_template == i
+
                     text "Transition"
                     hbox:
                         spacing 4

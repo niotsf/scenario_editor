@@ -809,6 +809,51 @@ def available_audio(channel):
     return sorted(choices.items(), key=lambda i: renpy.store.natural_sort_key(i[0]))
 
 
+def available_movement_templates():
+    """[(label, filename)] for movement templates in expr_editor/movements."""
+    rv = []
+    for _dirname, filename in renpy.loader.listdirfiles():
+        normalized = filename.replace("\\", "/")
+        parts = normalized.split("/")
+        if parts[:2] != ["expr_editor", "movements"]:
+            continue
+        relative = "/".join(parts[2:])
+        if not relative.lower().endswith(".rpy"):
+            continue
+        stem = relative.rpartition(".")[0]
+        if not stem.startswith("movement_"):
+            continue
+        label = stem[len("movement_") :]
+        rv.append((label, normalized))
+    return sorted(rv, key=lambda i: renpy.store.natural_sort_key(i[0]))
+
+
+def movement_template(name):
+    """Reads a movement template by label."""
+    filename = next(
+        (filename for label, filename in available_movement_templates() if label == name),
+        None,
+    )
+    if filename is None:
+        raise EditError("The movement template '{}' could not be found.".format(name))
+    try:
+        with renpy.loader.load(filename) as f:
+            data = f.read()
+    except (OSError, IOError, UnicodeError) as e:
+        raise EditError("Could not read movement template '{}': {}".format(name, e))
+    if isinstance(data, bytes):
+        try:
+            data = data.decode("utf-8")
+        except UnicodeError as e:
+            raise EditError("Movement template '{}' is not UTF-8: {}".format(name, e))
+    return re.sub(
+        r"(?m)^label\s+movement_{}\s*:\s*\n".format(re.escape(name)),
+        "",
+        data,
+        count=1,
+    )
+
+
 # Turning choices into text ###################################################
 
 
@@ -882,6 +927,23 @@ def replace_body_command(text, commands):
     return [indent + command + eol for command in commands]
 
 
+def replace_movement_template(template, person, position, facing):
+    """Turns a movement template into indented script lines for `person`."""
+    template = dedent(template.splitlines(True))
+    header = re.compile(r"(?m)^([ \t]*show[ \t]+)target([ \t]*):")
+    attrs = " at " + position
+    if facing:
+        attrs += ", " + facing
+    template, count = header.subn(
+        lambda m: m.group(1) + person + attrs + m.group(2) + ":",
+        template,
+        count=1,
+    )
+    if count != 1:
+        raise EditError("A movement template must contain `show john:`.")
+    return template.splitlines()
+
+
 def build_edits(beat, characters, staged, transition="exchange",
                 background_choice=None, audio_staged=None, outfit_staged=None,
                 body_staged=None, movement_staged=None):
@@ -894,6 +956,7 @@ def build_edits(beat, characters, staged, transition="exchange",
     added = []
     body_added = []
     movement_added = []
+    generic_added = False
     outfit_added = []
     scene_added = []
 
@@ -954,19 +1017,27 @@ def build_edits(beat, characters, staged, transition="exchange",
         movement = (movement_staged or {}).get(char.key)
         if movement is None:
             continue
-        position, facing, move_transition = movement
+        position, facing, move_transition, template_name = movement
         emotion = expression_for(char)
-        line = "show {} {}".format(char.person_name, value_text(emotion))
-        if char.tag != char.person_name:
-            line += " as " + char.tag
-        if char.layer != renpy.exports.default_layer(None, char.tag):
-            line += " onlayer " + char.layer
-        line += " at " + position
-        if facing:
-            line += ", " + facing
-        if move_transition:
-            line += " with " + move_transition
-        movement_added.append(line)
+        if template_name:
+            template = movement_template(template_name)
+            movement_added.extend(
+                replace_movement_template(template, char.person_name, position, facing)
+            )
+            if move_transition:
+                movement_added.append("with " + move_transition)
+        else:
+            line = "show {} {}".format(char.person_name, value_text(emotion))
+            if char.tag != char.person_name:
+                line += " as " + char.tag
+            if char.layer != renpy.exports.default_layer(None, char.tag):
+                line += " onlayer " + char.layer
+            line += " at " + position
+            if facing:
+                line += ", " + facing
+            if move_transition:
+                line += " with " + move_transition
+            movement_added.append(line)
 
     for char in characters:
         for key, value in sorted(staged.get(char.key, {}).items(), key=lambda i: i[0] or (0, 0), reverse=True):
@@ -1023,6 +1094,7 @@ def build_edits(beat, characters, staged, transition="exchange",
             lines[i] = replace_background(lines[i], slot, background_choice)
         else:
             scene_added.append("scene " + background_choice)
+            generic_added = True
 
     for (channel, key), value in sorted(
         (audio_staged or {}).items(),
@@ -1049,10 +1121,11 @@ def build_edits(beat, characters, staged, transition="exchange",
     indent = " " * beat.indent
     insert_at, has_with = beat.insert_line()
 
+    generic_added = generic_added or bool(body_added or outfit_added or added)
     added = scene_added + body_added + outfit_added + movement_added + added
     if added:
         lines = [indent + i + eol for i in added]
-        if not has_with:
+        if not has_with and generic_added:
             lines.append(indent + "with " + transition + eol)
             if insert_at > 1 and beat.script.lines[insert_at - 2].strip():
                 lines.insert(0, eol)
@@ -1427,6 +1500,7 @@ class Editor(Transient):
         self.movement_position = "center"
         self.movement_facing = None
         self.movement_transition = "move"
+        self.movement_template = None
         self.error = ""
         self.view = None
 
@@ -1620,13 +1694,21 @@ class Editor(Transient):
     def movement_choices(self):
         return ["left", "centerleft", "center", "centerright", "right"]
 
+    def movement_template_names(self):
+        return [label for label, _filename in available_movement_templates()]
+
     def movement_staged_for(self, char):
         return char.key in self.movement_staged
 
     def movement_value(self):
         return self.movement_staged.get(
             self.char.key,
-            (self.movement_position, self.movement_facing, self.movement_transition),
+            (
+                self.movement_position,
+                self.movement_facing,
+                self.movement_transition,
+                self.movement_template,
+            ),
         )
 
     def body_preview_for(self, char):
@@ -1705,6 +1787,9 @@ class Editor(Transient):
     def choose_movement_transition(self, value):
         self.movement_transition = value
 
+    def choose_movement_template(self, value):
+        self.movement_template = value
+
     def choose_body_emotion(self, value):
         self.body_emotion = (value, False)
 
@@ -1745,6 +1830,7 @@ class Editor(Transient):
             self.movement_position,
             self.movement_facing,
             self.movement_transition,
+            self.movement_template,
         )
         self.message = ""
 
@@ -1850,11 +1936,17 @@ class Editor(Transient):
         self.body_emotion = self.shown_value()
         movement = self.movement_staged.get(key)
         if movement:
-            self.movement_position, self.movement_facing, self.movement_transition = movement
+            (
+                self.movement_position,
+                self.movement_facing,
+                self.movement_transition,
+                self.movement_template,
+            ) = movement
         else:
             self.movement_position = "center"
             self.movement_facing = None
             self.movement_transition = "move"
+            self.movement_template = None
         slots = self.char.slots
         self.select_slot(slots[0].key if slots else None)
 
