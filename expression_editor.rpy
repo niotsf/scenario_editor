@@ -221,6 +221,7 @@ style exed_vscrollbar is default:
     xsize 8
     yfill True
     bar_vertical True
+    bar_invert True
     base_bar "#2b303d"
     thumb "#59627a"
     unscrollable "hide"
