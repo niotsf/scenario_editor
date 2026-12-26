@@ -1,0 +1,1493 @@
+"""Expression Editor for Student Transfer: script reading and writing.
+
+This is a plain Python module on purpose. Classes and containers created in
+.rpy files take part in rollback, and the editor's own state must survive it.
+
+The unit of work is a "beat": the statements between the previous line of
+dialogue and the line that is on screen now. All expression changes in a beat
+belong to the line on screen.
+"""
+
+import difflib
+import os
+import re
+import time
+import weakref
+
+import renpy
+import renpy.exports
+from char_sprites import CharacterSprite, Person
+from character import FacingLeft  # noqa: F401 (used by expression_editor.rpy)
+
+# When the script was loaded. Files changed after this moment no longer match
+# what Ren'Py is running. Set by `start`.
+loaded_at = 0
+
+# "Do not change the expression on this line."
+KEEP = "keep"
+
+LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+")
+ATL_SPRITE_RE = re.compile(r"""(?P<q>["'])(?P<person>\w+)\s+(?P<emotion>\w+)(?P<blush>\s+blush)?(?P=q)""")
+HARD_WITH_RE = re.compile(r"\s*with\s+([hv]punch|None)\b")
+
+
+# Statements that change the body of a character, with the positions of the names
+# of those characters in the parsed statement.
+BODY_COMMANDS = {
+    "body": (0,),
+    "clone": (0,),
+    "swap": (1, 2),
+    "morph": (2,),
+    "possess": (0,),
+    "deposs": (0, 3),
+    "exspirit": (0,),
+}
+
+
+class EditError(Exception):
+    """Something that prevents an edit, phrased for the user."""
+
+
+def nothing():
+    return None
+
+
+class Transient:
+    """Something that is never written to a save.
+
+    The panel can be open while the game is saved or reloaded, and the variables
+    of an open screen are part of the save. These lead to the script itself, which
+    cannot be saved."""
+
+    def __reduce__(self):
+        return nothing, ()
+
+
+# Script files ################################################################
+
+
+class Script(Transient):
+    """The text of one .rpy file, with the AST nodes that belong to it."""
+
+    # filename -> mtime of our own last write.
+    written = {}
+    cache = {}
+
+    def __init__(self, filename):
+        self.filename = filename
+        self.path = renpy.lexer.unelide_filename(filename)
+        self.mtime = os.path.getmtime(self.path)
+
+        with open(self.path, "r", encoding="utf-8", newline="") as f:
+            self.data = f.read()
+
+        self.lines = LINE_RE.findall(self.data)
+        self.eol = "\r\n" if "\r\n" in self.data else "\n"
+
+        self.nodes = {}
+        for n in renpy.game.script.all_stmts:
+            if n.filename == filename:
+                self.nodes.setdefault(n.linenumber, []).append(n)
+
+        # (line number, text without comments) for each logical line.
+        self.logical = [(ln, text) for _fn, ln, text in renpy.lexer.list_logical_lines(self.path, self.data)]
+        self.index = {ln: i for i, (ln, _text) in enumerate(self.logical)}
+
+    @classmethod
+    def get(cls, filename):
+        path = renpy.lexer.unelide_filename(filename)
+
+        if not filename.endswith(".rpy") or not os.path.isfile(path):
+            raise EditError("This line cannot be edited: it is part of the game itself or of a "
+                "scenario without .rpy files.")
+
+        mtime = os.path.getmtime(path)
+
+        if mtime > max(loaded_at, cls.written.get(filename, 0)):
+            raise EditError("This file was changed outside the game. Press Shift+R to reload.")
+
+        rv = cls.cache.get(filename)
+        if rv is None or rv.mtime != mtime:
+            rv = cls(filename)
+            cls.cache.clear()
+            cls.cache[filename] = rv
+        return rv
+
+    def statement(self, i):
+        """The statement starting at logical line `i`, including its block."""
+        start, text = self.logical[i]
+        indent = indent_of(text)
+
+        j = i + 1
+        while j < len(self.logical) and indent_of(self.logical[j][1]) > indent:
+            j += 1
+
+        return Statement(self, start, self.logical[i:j], self.nodes.get(start, []))
+
+
+def indent_of(text):
+    return len(text) - len(text.lstrip(" "))
+
+
+class Statement(Transient):
+    def __init__(self, script, start, logical, nodes):
+        self.start = start
+        self.logical = logical
+        last, text = logical[-1]
+        # The first line after this statement.
+        self.end = last + text.count("\n") + 1
+        self.indent = indent_of(logical[0][1])
+        self.nodes = nodes
+        self.lines = script.lines[start - 1 : self.end - 1]
+
+    def node(self, *types):
+        for n in self.nodes:
+            if isinstance(n, types):
+                return n
+        return None
+
+    @property
+    def is_with(self):
+        """True for a `with` on its own line, not for `show ... with ...`."""
+        return bool(self.node(renpy.ast.With)) and self.logical[0][1].lstrip().startswith("with")
+
+    @property
+    def command(self):
+        """(name, arguments) of a Student Transfer statement such as `body` or `swap`."""
+        n = self.node(renpy.ast.UserStatement)
+        if n is None or n.line.split()[:1] == [] or n.line.split()[0] not in BODY_COMMANDS:
+            return None, None
+        return n.line.split()[0], n.parsed[1]
+
+    def changes_body(self, person):
+        name, args = self.command
+        if name is None:
+            return False
+        if name == "morph" and args[2] is None:
+            return args[0] in ("end", "finish")
+        return person in [args[i] for i in BODY_COMMANDS[name]]
+
+    @property
+    def is_pause(self):
+        n = self.node(renpy.ast.UserStatement)
+        return bool(n) and n.line.split()[:1] == ["pause"]
+
+
+def spec_of(show):
+    """(image name, tag, layer, at_list, zorder, behind) of a Show node, or None for `show expression`."""
+    spec = tuple(show.imspec)
+    if len(spec) == 3:
+        name, at_list, layer = spec
+        expression = tag = zorder = None
+        behind = []
+    else:
+        name, expression, tag, at_list, layer, zorder = spec[:6]
+        behind = spec[6] if len(spec) > 6 else []
+
+    if expression is not None:
+        return None
+
+    tag = tag or name[0]
+    return name, tag, renpy.exports.default_layer(layer, tag), at_list, zorder, behind
+
+
+# Beats #######################################################################
+
+
+class Slot(Transient):
+    """One place in the script that sets the expression of a character."""
+
+    def __init__(self, statement, line, col, person, value, kind):
+        self.statement = statement
+        self.line = line
+        self.col = col
+        self.key = (line, col)
+        self.person = person
+        self.value = value
+        self.kind = kind
+
+
+class BackgroundSlot(Transient):
+    """One scene or show statement that sets the background."""
+
+    def __init__(self, statement, line, col, value):
+        self.statement = statement
+        self.line = line
+        self.col = col
+        self.key = (line, col)
+        self.value = value
+
+
+class AudioSlot(Transient):
+    """One play statement that sets music or a sound."""
+
+    def __init__(self, statement, line, col, channel, value):
+        self.statement = statement
+        self.line = line
+        self.col = col
+        self.key = (line, col)
+        self.channel = channel
+        self.value = value
+
+
+def slots_of(statement, tag, layer):
+    """The slots `statement` has for the image with `tag`."""
+    show = statement.node(renpy.ast.Show)
+    spec = spec_of(show) if show else None
+    if spec is None or spec[1:3] != (tag, layer):
+        return []
+
+    name = spec[0]
+    person = name[0]
+    emotions = [i for i in name[1:] if i in renpy.store.all_emotions]
+    value = (emotions[0], "blush" in name[1:]) if emotions else KEEP
+
+    rv = [Slot(statement, statement.start, 0, person, value, "show")]
+
+    # Expressions used inside the animation, such as "john a_1" with dissolve
+    for ln, text in statement.logical[1:]:
+        if "\n" in text:
+            continue
+        for m in ATL_SPRITE_RE.finditer(text):
+            if m["person"] == person and m["emotion"] in renpy.store.all_emotions:
+                rv.append(Slot(statement, ln, m.start(), person, (m["emotion"], bool(m["blush"])), "atl"))
+
+    return rv
+
+
+BLOCKERS = (
+    renpy.ast.Label,
+    renpy.ast.Menu,
+    renpy.ast.Jump,
+    renpy.ast.Call,
+    renpy.ast.Return,
+    renpy.ast.If,
+    renpy.ast.While,
+    renpy.ast.Init,
+)
+
+
+def message_count(statement):
+    """The value of `multiple` for a say statement, 1 if it has none, 0 if it is no dialogue."""
+    say = statement.node(renpy.ast.Say)
+    if say is None:
+        n = statement.node(renpy.ast.UserStatement)
+        return 1 if n and n.line.split()[:1] in (["msg"], ["title"], ["gameover"]) else 0
+
+    if say.arguments:
+        for k, v in say.arguments.arguments:
+            if k == "multiple":
+                try:
+                    return int(v)
+                except ValueError:
+                    pass
+    return 1
+
+
+class Beat(Transient):
+    def __init__(self, filename, linenumber):
+        self.script = Script.get(filename)
+        script = self.script
+
+        if linenumber not in script.index:
+            raise EditError("This line could not be found in the script.")
+
+        i = script.index[linenumber]
+        self.anchor = script.statement(i)
+        self.indent = self.anchor.indent
+        self.statements = []
+
+        # Dialogue shown together with (multiple=2) counts as one line.
+        extra = message_count(self.anchor) - 1
+
+        for i in range(i - 1, -1, -1):
+            ln, text = script.logical[i]
+            indent = indent_of(text)
+
+            if indent > self.indent:
+                # Part of a block. Its first line decides what it is.
+                continue
+            if indent < self.indent or ln not in script.nodes:
+                break
+
+            s = script.statement(i)
+
+            if message_count(s):
+                if extra > 0 and not self.statements and message_count(s) > 1:
+                    extra -= 1
+                    self.anchor = s
+                    continue
+                break
+            if s.node(*BLOCKERS):
+                break
+
+            self.statements.insert(0, s)
+
+            if s.node(renpy.ast.Scene):
+                break
+
+    def slots(self, tag, layer):
+        rv = []
+        for s in self.statements:
+            if hides(s, tag, layer):
+                rv = []
+            rv.extend(slots_of(s, tag, layer))
+        return rv
+
+    def previous_slot(self, slot, tag, layer):
+        """The slot that decided the expression just before `slot`, or None if the character was not there."""
+        script = self.script
+        statement = slot.statement
+        morphed = False
+        before = [i for i in slots_of(statement, tag, layer) if i.key < slot.key]
+        i = script.index[statement.start]
+
+        while True:
+            for prev in reversed(before):
+                if prev.value != KEEP:
+                    return prev
+
+            i -= 1
+            if i < 0:
+                return None
+
+            ln = script.logical[i][0]
+            if ln not in script.nodes:
+                before = []
+                continue
+
+            s = script.statement(i)
+            if hides(s, tag, layer):
+                return None
+
+            name, args = s.command
+            if name == "morph" and layer == "master" and args[2] in (tag, None):
+                # The end of a morph shows the expression given at its beginning.
+                if args[0] in ("end", "finish"):
+                    morphed = True
+                elif args[0] == "begin" and morphed:
+                    return command_slot(s, tag, args[5])
+
+            before = [] if morphed else slots_of(s, tag, layer)
+
+            if not before and layer == "master":
+                emotion = shown_by_command(s, tag)
+                if emotion:
+                    return command_slot(s, tag, emotion)
+
+    def look(self, slot, char):
+        """What the character looks like at `slot`: a Person or Look, or None if unknown.
+
+        Only what is on screen now is certain. If the body changes between the slot
+        and the line on screen, the body from before that has to come from the script."""
+        after = [s for s in self.statements if s.start > slot.statement.start]
+        if char.layer != "master" or not any(s.changes_body(char.person_name) for s in after):
+            return char.person
+
+        outfit = None
+        for i in range(self.script.index[slot.statement.start] - 1, -1, -1):
+            if self.script.logical[i][0] not in self.script.nodes:
+                continue
+            s = self.script.statement(i)
+
+            n = s.node(renpy.ast.UserStatement)
+            if outfit is None and n and n.line.split()[:2] == ["outfit", char.person_name]:
+                outfit = n.parsed[1][1].strip()
+
+            if s.changes_body(char.person_name):
+                name, args = s.command
+                body = renpy.store.bodies.get(args[1]) if name == "body" else None
+                if body is None or s.indent > slot.statement.indent:
+                    return None
+                return Look(args[1], outfit or args[2] or body.default_outfit)
+        return None
+
+    def insert_line(self):
+        """Where a new `show` goes, and whether an existing `with` will animate it."""
+        for s in reversed(self.statements):
+            if s.command[0]:
+                # Must come after this, or it would apply to the old body.
+                break
+            if s.is_with and not HARD_WITH_RE.match(s.logical[0][1]):
+                return s.start, True
+        return self.anchor.start, False
+
+    def background_slot(self):
+        """The background set by this beat, or None."""
+        for s in reversed(self.statements):
+            scene = s.node(renpy.ast.Scene)
+            if scene and scene.imspec:
+                name = spec_of(scene)[0]
+                if name and name[0] in ("bg", "background", "black", "white"):
+                    return BackgroundSlot(s, s.start, 0, " ".join(name))
+
+            show = s.node(renpy.ast.Show)
+            spec = spec_of(show) if show else None
+            if spec and spec[1] in ("bg", "background"):
+                return BackgroundSlot(s, s.start, 0, " ".join(spec[0]))
+        return None
+
+    def audio_slots(self, channel):
+        """The play statements for `channel` in this beat."""
+        rv = []
+        for s in self.statements:
+            n = s.node(renpy.ast.UserStatement)
+            if n is None:
+                continue
+            words = n.line.split()
+            if words[:2] != ["play", channel]:
+                continue
+            file = n.parsed.get("file") if isinstance(n.parsed, dict) else None
+            if file is None:
+                continue
+            text = s.logical[0][1]
+            match = re.match(r"\s*play\s+" + channel + r"\s+", text)
+            if match:
+                rv.append(AudioSlot(s, s.start, match.end(), channel, file))
+        return rv
+
+
+class Look(Transient):
+    """The part of a Person that decides which images are used."""
+
+    def __init__(self, body, outfit):
+        self.body = body
+        self.outfit = outfit
+        self.accessories = set()
+
+
+def command_slot(statement, person, emotion):
+    return Slot(statement, statement.start, 0, person, (emotion[0], "blush" in emotion), "command")
+
+
+def shown_by_command(statement, tag):
+    """The expression that `statement` itself gives to the character with `tag`."""
+    name, args = statement.command
+    if name == "swap":
+        return {args[1]: args[5], args[2]: args[6]}.get(tag)
+    if name == "possess" and args[0] == tag:
+        return args[2]
+    if name == "deposs":
+        return {args[0] + "Ghost": args[1], args[3]: args[4]}.get(tag)
+    if name == "exspirit" and args[0] + "Ghost" == tag:
+        return args[1]
+    return None
+
+
+def hides(statement, tag, layer):
+    if statement.node(renpy.ast.Scene):
+        return layer == "master"
+
+    name, args = statement.command
+    if layer == "master":
+        if name in ("exspirit", "deposs") and args[0] == tag:
+            return True
+        if name == "possess" and tag in (args[0] + "Ghost", args[1]) and tag != args[0]:
+            return True
+
+    hide = statement.node(renpy.ast.Hide)
+    if hide is None:
+        return False
+    hidden = hide.imspec[2] if len(hide.imspec) > 3 else None
+    return (hidden or hide.imspec[0][0]) == tag
+
+
+# Characters on screen ########################################################
+
+
+def find_sprite(d):
+    """The CharacterSprite inside `d`. For a dissolve, the one being dissolved to."""
+    if d is None:
+        return None
+    if isinstance(d, CharacterSprite):
+        return d
+
+    new = getattr(d, "new_widget", None)
+    for child in [new] if new is not None else d.visit():
+        rv = find_sprite(child)
+        if rv is not None:
+            return rv
+    return None
+
+
+def pending_swap(d, person):
+    """True if an animation that is still running will change the expression by itself."""
+    while isinstance(d, renpy.display.transform.Transform):
+        atl = getattr(d, "atl", None)
+        if atl is not None and not d.done and atl_mentions(atl, person):
+            return True
+        d = d.child
+    return False
+
+
+def atl_mentions(raw, person):
+    if isinstance(raw, renpy.atl.RawMultipurpose):
+        return any(m["person"] == person for expr, _with in raw.expressions for m in ATL_SPRITE_RE.finditer(expr))
+    if isinstance(raw, renpy.atl.RawBlock):
+        return any(atl_mentions(i, person) for i in raw.statements)
+    if isinstance(raw, renpy.atl.RawParallel):
+        return any(atl_mentions(i, person) for i in raw.blocks)
+    if isinstance(raw, renpy.atl.RawChoice):
+        return any(atl_mentions(i, person) for _chance, i in raw.choices)
+    return False
+
+
+class Character(Transient):
+    """A character that is on screen during the current beat."""
+
+    def __init__(self, beat, tag, layer, displayable, sprite):
+        self.beat = beat
+        self.tag = tag
+        self.layer = layer
+        self.key = (layer, tag)
+        self.person_name = sprite.person_name
+        self.person = getattr(renpy.store, self.person_name)
+        self.live = (sprite.emotion, sprite.blushing)
+        self.slots = beat.slots(tag, layer)
+        self.swap_warning = not self.slots and pending_swap(displayable, self.person_name)
+
+        name = str(self.person.name or self.person_name)
+        self.label = name if tag == self.person_name else "{} ({})".format(name, tag)
+
+    def slot(self, key):
+        for i in self.slots:
+            if i.key == key:
+                return i
+        return None
+
+    def can_keep(self, key):
+        slot = self.slot(key)
+        if slot is None:
+            return True
+        prev = self.beat.previous_slot(slot, self.tag, self.layer)
+        return prev is not None and self.has(prev.value, key)
+
+    def has(self, value, key):
+        """False if the character has no such expression at the slot with `key`."""
+        return any(value[0] in i for i in self.poses(key).values())
+
+    def slot_label(self, slot):
+        shows = [i for i in self.slots if i.kind == "show"]
+        if slot.kind == "show":
+            return "Show {}".format(shows.index(slot) + 1) if len(shows) > 1 else "Start"
+        atl = [i for i in self.slots if i.kind == "atl"]
+        return "In animation {}".format(atl.index(slot) + 1) if len(atl) > 1 else "In animation"
+
+    def look(self, key):
+        slot = self.slot(key)
+        return self.person if slot is None else self.beat.look(slot, self)
+
+    def is_live(self, key):
+        """True if the slot applies to the body that is on screen now."""
+        return self.look(key) is self.person
+
+    def poses(self, key):
+        """{pose: [emotion]} that can be used at the slot with `key`."""
+        look = self.look(key)
+        if look is None:
+            return {}
+
+        rv = poses_of(look)
+        if look is not self.person and not self.replaced(self.slot(key)):
+            # Still visible after the change, so the new body needs it too.
+            live = poses_of(self.person)
+            rv = {k: [i for i in v if i in live.get(k, ())] for k, v in rv.items()}
+            rv = {k: v for k, v in rv.items() if v}
+        return rv
+
+    def replaced(self, slot):
+        """True if something after the body change gives a new expression."""
+        changed = False
+        for s in self.beat.statements:
+            if s.start <= slot.statement.start:
+                continue
+            changed = changed or s.changes_body(self.person_name)
+            if changed and (slots_of(s, self.tag, self.layer) or shown_by_command(s, self.tag)):
+                return True
+            if s.command[0] == "morph" and s.command[1][0] in ("end", "finish"):
+                return True
+        return False
+
+
+def poses_of(look):
+    body = renpy.store.bodies[look.body.replace("Ghost", "")]
+    rv = {}
+
+    for name in sorted(body.poses):
+        pose = body.poses[name]
+        if look.outfit not in pose.outfits:
+            continue
+        faces = []
+        for face in sorted(pose.faces, key=renpy.store.natural_sort_key):
+            if pose.select_face_img(face, False, look.outfit, look.accessories):
+                faces.append("{}_{}".format(name, face))
+        if faces:
+            rv[name] = faces
+    return rv
+
+
+def current_beat():
+    name = renpy.game.context().current
+    node = renpy.game.script.lookup(name) if name is not None else None
+    if node is None:
+        raise EditError("There is no script line here.")
+    return Beat(node.filename, node.linenumber)
+
+
+def current_characters(beat):
+    rv = []
+    sls = renpy.exports.scene_lists()
+
+    for layer in renpy.config.layers:
+        for tag in renpy.exports.get_showing_tags(layer, sort=True):
+            d = sls.get_displayable_by_tag(layer, tag)
+            sprite = find_sprite(d)
+            if sprite is None or not isinstance(getattr(renpy.store, sprite.person_name, None), Person):
+                continue
+            rv.append(Character(beat, tag, layer, d, sprite))
+    return rv
+
+
+def current_background():
+    """The background currently shown on the master layer."""
+    images = renpy.game.context().images
+    for tag in ("bg", "background", "black", "white"):
+        if images.showing("master", (tag,)):
+            attrs = images.get_attributes("master", tag)
+            return " ".join((tag,) + attrs)
+    return None
+
+
+def available_backgrounds():
+    """Background image names that can be used in a scene statement."""
+    rv = []
+    for name in renpy.exports.list_images():
+        first = name.split()[0]
+        if first in ("bg", "background", "black", "white"):
+            rv.append(name)
+    current = current_background()
+    if current and current not in rv:
+        rv.append(current)
+    return sorted(rv, key=renpy.store.natural_sort_key)
+
+
+def available_audio(channel):
+    """Audio aliases suitable for `channel`."""
+    namespace = getattr(renpy.store, "audio", None)
+    names = sorted(
+        (i for i in vars(namespace) if not i.startswith("_")),
+        key=renpy.store.natural_sort_key,
+    ) if namespace is not None else []
+
+    prefix = ("bgm_", "music_") if channel == "music" else ("sfx_", "sound_")
+    matches = [i for i in names if i.startswith(prefix)]
+    return matches or names
+
+
+# Turning choices into text ###################################################
+
+
+def value_text(value):
+    if value == KEEP:
+        return ""
+    return value[0] + (" blush" if value[1] else "")
+
+
+def is_plain(statement):
+    """True for a `show john a_1` that does nothing but set the expression."""
+    show = statement.node(renpy.ast.Show)
+    _name, _tag, _layer, at_list, zorder, behind = spec_of(show)
+    return show.atl is None and not at_list and zorder is None and not behind
+
+
+def replace_show(text, slot, value):
+    show = slot.statement.node(renpy.ast.Show)
+    name = r"\s+".join(re.escape(i) for i in spec_of(show)[0])
+    new = " ".join(i for i in (slot.person, value_text(value)) if i)
+    text, count = re.subn(r"^(\ufeff?\s*show\s+)" + name + r"(?![\w-])", lambda m: m.group(1) + new, text)
+    if not count:
+        raise EditError("Could not understand line {}.".format(slot.line))
+    return text
+
+
+def replace_atl(text, slot, value):
+    m = ATL_SPRITE_RE.match(text, slot.col)
+    if not m:
+        raise EditError("Could not understand line {}.".format(slot.line))
+    new = "{0}{1} {2}{0}".format(m["q"], slot.person, value_text(value))
+    return text[: m.start()] + new + text[m.end() :]
+
+
+def replace_background(text, slot, value):
+    match = re.match(r"^(\ufeff?\s*(?:scene|show)\s+)", text)
+    if not match:
+        raise EditError("Could not understand line {}.".format(slot.line))
+    start = match.end()
+    if not text.startswith(slot.value, start):
+        raise EditError("Could not understand line {}.".format(slot.line))
+    return text[:start] + value + text[start + len(slot.value) :]
+
+
+def replace_audio(text, slot, value):
+    match = re.match(r"^(\ufeff?\s*play\s+" + slot.channel + r"\s+)", text)
+    if not match:
+        raise EditError("Could not understand line {}.".format(slot.line))
+    start = match.end()
+    if not text.startswith(slot.value, start):
+        raise EditError("Could not understand line {}.".format(slot.line))
+    return text[:start] + value + text[start + len(slot.value) :]
+
+
+def build_edits(beat, characters, staged, transition="exchange",
+                background_choice=None, audio_staged=None):
+    """Turns {character key: {slot key or None: value}} into [(start, end, new lines)].
+
+    `None` as slot key stands for a new `show` statement."""
+
+    edits = {}  # start -> (statement, lines)
+    removed = set()
+    added = []
+
+    def chosen(char, slot):
+        value = staged.get(char.key, {}).get(slot.key, slot.value)
+        if value != KEEP:
+            return value
+        prev = beat.previous_slot(slot, char.tag, char.layer)
+        return chosen(char, prev) if prev else None
+
+    for char in characters:
+        for key, value in sorted(staged.get(char.key, {}).items(), key=lambda i: i[0] or (0, 0), reverse=True):
+            if key is None:
+                if value != KEEP:
+                    line = "show {} {}".format(char.person_name, value_text(value))
+                    if char.tag != char.person_name:
+                        line += " as " + char.tag
+                    if char.layer != renpy.exports.default_layer(None, char.tag):
+                        line += " onlayer " + char.layer
+                    added.append(line)
+                continue
+
+            slot = char.slot(key)
+            if slot is None or slot.value == value:
+                continue
+            s = slot.statement
+
+            if value == KEEP:
+                prev = beat.previous_slot(slot, char.tag, char.layer)
+                if prev is None:
+                    raise EditError("{} has no earlier expression to keep.".format(char.label))
+                if slot.kind == "show" and is_plain(s):
+                    removed.add(s.start)
+                    continue
+                # `show john:` keeps the attributes of the last show statement,
+                # which is not what is visible if an animation changed it since.
+                if slot.kind == "atl" or prev.kind == "atl":
+                    value = chosen(char, prev)
+
+            _s, lines = edits.setdefault(s.start, (s, list(s.lines)))
+            i = slot.line - s.start
+            lines[i] = (replace_show if slot.kind == "show" else replace_atl)(lines[i], slot, value)
+
+    if background_choice is not None:
+        slot = beat.background_slot()
+        if slot:
+            s = slot.statement
+            _s, lines = edits.setdefault(s.start, (s, list(s.lines)))
+            i = slot.line - s.start
+            lines[i] = replace_background(lines[i], slot, background_choice)
+        else:
+            added.insert(0, "scene " + background_choice)
+
+    for (channel, key), value in sorted(
+        (audio_staged or {}).items(),
+        key=lambda i: (i[0][0], i[0][1] is not None, repr(i[0][1]))
+    ):
+        slot = next((i for i in beat.audio_slots(channel) if i.key == key), None)
+        if key is not None and slot is None:
+            continue
+        if key is None:
+            added.append("play {} {}".format(channel, value))
+            continue
+        if slot.value == value:
+            continue
+        s = slot.statement
+        _s, lines = edits.setdefault(s.start, (s, list(s.lines)))
+        i = slot.line - s.start
+        lines[i] = replace_audio(lines[i], slot, value)
+
+    rv = [(s.start, s.end, lines) for s, lines in edits.values()]
+    by_start = {s.start: s for s in beat.statements}
+    rv += [(ln, by_start[ln].end, []) for ln in removed]
+
+    eol = beat.script.eol
+    indent = " " * beat.indent
+    insert_at, has_with = beat.insert_line()
+
+    if added:
+        lines = [indent + i + eol for i in added]
+        if not has_with:
+            lines.append(indent + "with " + transition + eol)
+            if insert_at > 1 and beat.script.lines[insert_at - 2].strip():
+                lines.insert(0, eol)
+        rv.append((insert_at, insert_at, lines))
+
+    # A `with` that has nothing left to animate would only cost time.
+    previous = []
+    for s in beat.statements:
+        if s.is_with:
+            if previous and all(i.start in removed for i in previous) and not (added and insert_at == s.start):
+                rv.append((s.start, s.end, []))
+            previous = []
+        elif s.is_pause:
+            previous = []
+        else:
+            previous.append(s)
+
+    return sorted(rv, key=lambda i: (i[0], i[1]))
+
+
+def diff_edits(script, edits):
+    """The changed lines as [("-" or "+", line number, text)]. Removed lines have
+    their current line number, added lines the one they will get."""
+    rv = []
+    shift = 0
+    for start, end, lines in edits:
+        old = script.lines[start - 1 : end - 1]
+        for op, a, b, c, d in difflib.SequenceMatcher(None, old, lines, autojunk=False).get_opcodes():
+            if op != "equal":
+                rv += [("-", start + i, old[i].rstrip()) for i in range(a, b)]
+                rv += [("+", start + shift + i, lines[i].rstrip()) for i in range(c, d)]
+        shift += len(lines) - (end - start)
+    return rv
+
+
+def script_rows(beat, edits, context):
+    """The script up to and including the current line, with `edits` marked in it.
+
+    Returns [(sign, line number, text, part)]. The part is "before" for the
+    `context` lines leading up to the beat, "beat", or "line" for the current line."""
+    script = beat.script
+    beat_start = min([s.start for s in beat.statements] + [beat.anchor.start])
+    first = max(1, beat_start - context)
+    rows = []
+
+    def add(sign, number, text, line):
+        part = "before" if line < beat_start else "beat" if line < beat.anchor.start else "line"
+        rows.append((sign, number, text.lstrip("\ufeff").rstrip(), part))
+
+    def unchanged(start, end, shift):
+        for i in range(start, end):
+            add(" ", i + shift, script.lines[i - 1], i)
+
+    line = first
+    shift = 0
+    for start, end, lines in edits:
+        unchanged(line, start, shift)
+        old = script.lines[start - 1 : end - 1]
+        for op, a, b, c, d in difflib.SequenceMatcher(None, old, lines, autojunk=False).get_opcodes():
+            if op == "equal":
+                unchanged(start + a, start + b, shift + c - a)
+                continue
+            for i in range(a, b):
+                add("-", start + i, old[i], start + i)
+            for i in range(c, d):
+                # Belongs to the beat, also when it is added just before the current line.
+                add("+", start + shift + i, lines[i], beat_start if start <= beat.anchor.start else start)
+        line = end
+        shift += len(lines) - (end - start)
+    unchanged(line, beat.anchor.end, shift)
+
+    depth = min([indent_of(i[2]) for i in rows if i[2]] or [0])
+    return [(sign, number, text[depth:], part) for sign, number, text, part in rows]
+
+
+# Applying edits ##############################################################
+
+
+def apply_edits(filename, edits):
+    """Writes `edits` to disk and into the running script. Returns the edits that undo them."""
+    script = Script.get(filename)
+
+    if not edits:
+        return []
+
+    # The parser changes this, and it shows up in unrelated error reports.
+    exception_info = renpy.game.exception_info
+
+    # Check that everything parses before anything is touched.
+    for start, _end, lines in edits:
+        if lines:
+            parse_check(filename, lines, start)
+
+    inverse = []
+    shift = 0
+    for start, end, lines in edits:
+        inverse.append((start + shift, start + shift + len(lines), script.lines[start - 1 : end - 1]))
+        shift += len(lines) - (end - start)
+
+    new_lines = list(script.lines)
+    for start, end, lines in reversed(edits):
+        new_lines[start - 1 : end - 1] = lines
+
+    backup(script)
+    write_file(script, "".join(new_lines))
+
+    # From the bottom up, so the line numbers of the remaining edits stay valid.
+    for start, end, lines in reversed(edits):
+        swap_nodes(filename, start, end, lines)
+
+    renpy.game.script.analyze()
+    renpy.game.exception_info = exception_info
+    Script.cache.clear()
+    return inverse
+
+
+def dedent(lines):
+    depth = min(indent_of(i) for i in lines if i.strip() and not i.lstrip().startswith("#"))
+    rv = []
+    for i in lines:
+        i = i.rstrip("\r\n")
+        rv.append((i.lstrip(" ") if i[:depth].strip() else i[depth:]) + "\n")
+    return "".join(rv)
+
+
+def parse_check(filename, lines, linenumber):
+    del renpy.parser.parse_errors[:]
+    try:
+        ok = renpy.parser.parse(filename, dedent(lines), linenumber=linenumber) is not None
+    finally:
+        errors = list(renpy.parser.parse_errors)
+        del renpy.parser.parse_errors[:]
+        renpy.parser.deferred_parse_errors.clear()
+    if not ok:
+        raise EditError("The new script does not parse, nothing was changed.\n" + "\n".join(map(str, errors)))
+
+
+backed_up = set()
+
+
+def backup(script):
+    """Keeps the version of the file from before the first edit of this session."""
+    if script.path in backed_up:
+        return
+    folder = os.path.join(renpy.config.savedir or renpy.config.basedir, "expression_editor_backups")
+    os.makedirs(folder, exist_ok=True)
+    name = "{}-{}.txt".format(script.filename.replace("/", "_"), time.strftime("%Y%m%d-%H%M%S"))
+    with open(os.path.join(folder, name), "w", encoding="utf-8", newline="") as f:
+        f.write(script.data)
+    backed_up.add(script.path)
+
+
+def write_file(script, data):
+    temp = script.path + ".tmp"
+    with renpy.loader.auto_lock:
+        with open(temp, "w", encoding="utf-8", newline="") as f:
+            f.write(data)
+        os.replace(temp, script.path)
+        # Prevents an automatic reload; the running script is updated as well.
+        renpy.loader.add_auto(script.path, force=True)
+
+    Script.written[script.filename] = os.path.getmtime(script.path)
+
+    # Ren'Py's own line cache, used by the interactive director, is now stale.
+    renpy.scriptedit.files.discard(script.filename)
+    for k in [k for k in renpy.scriptedit.lines if k[0] == script.filename]:
+        del renpy.scriptedit.lines[k]
+
+
+def swap_nodes(filename, start, end, lines):
+    """Replaces the AST nodes of lines [start, end) by those for `lines`."""
+    script = renpy.game.script
+    mine = [n for n in script.all_stmts if n.filename == filename]
+    old = [n for n in mine if start <= n.linenumber < end]
+
+    if old:
+        nexts = {id(n.next) for n in old}
+        ids = {id(n) for n in old}
+        first = next(n for n in old if id(n) not in nexts)
+        after = next(n for n in old if id(n.next) not in ids).next
+    else:
+        line = min(n.linenumber for n in mine if n.linenumber >= end)
+        first = after = statement_head(mine, line)
+
+    delta = len(lines) - (end - start)
+    for n in mine:
+        if n.linenumber >= end:
+            n.linenumber += delta
+
+    block = []
+    if any(i.strip() for i in lines):
+        count = len(script.all_stmts)
+        block, _init = script.load_string(filename, dedent(lines), linenumber=start)
+        ret = block.pop()
+        new = [n for n in script.all_stmts[count:] if n is not ret]
+        del script.all_stmts[count:]
+        renpy.ast.chain_block(block, after)
+    else:
+        new = []
+
+    entry = block[0] if block else after
+
+    for n in script.all_stmts:
+        n.replace_next(first, entry)
+
+    for n in old or [after]:
+        for context in renpy.game.contexts:
+            context.replace_node(n, entry)
+        renpy.game.log.replace_node(n, entry)
+
+    # Anything that still refers to a removed statement, such as a save.
+    for n in old:
+        script.namemap[n.name] = entry
+
+    ids = {id(n) for n in old}
+    script.all_stmts = [n for n in script.all_stmts if id(n) not in ids] + new
+
+
+def statement_head(nodes, line):
+    """The node that is executed first for the statement on `line`.
+
+    The caption of a menu runs before the menu itself, and a say statement can
+    be wrapped in a translate node."""
+    here = [n for n in nodes if n.linenumber == line]
+    nexts = {id(n.next) for n in here}
+    head = next((n for n in here if id(n) not in nexts), here[0])
+
+    while True:
+        for n in nodes:
+            if n.next is head and n.linenumber >= line and isinstance(n, (renpy.ast.Say, renpy.ast.Translate)):
+                head = n
+                break
+        else:
+            return head
+
+
+# Live preview ################################################################
+
+# person name -> (emotion, blush). Only changes what is drawn: the transforms
+# around the sprite, and so all animations, are left running.
+preview = {}
+
+# The sprites that have been drawn, by id. The game has a sprite for every
+# expression of everyone (tens of thousands), far too many to refresh them all.
+drawn = weakref.WeakValueDictionary()
+
+
+def install_preview():
+    if hasattr(CharacterSprite, "_expression_editor_original"):
+        return
+
+    original = CharacterSprite._get_objects_and_images
+
+    def _get_objects_and_images(self, fatal):
+        drawn[id(self)] = self
+        value = preview.get(self.person_name)
+        if value is None:
+            return original(self, fatal)
+
+        saved = self.emotion, self.blushing
+        self.emotion, self.blushing = value
+        try:
+            return original(self, fatal)
+        finally:
+            self.emotion, self.blushing = saved
+
+    CharacterSprite._expression_editor_original = original
+    CharacterSprite._get_objects_and_images = _get_objects_and_images
+
+
+def set_preview(values):
+    changed = {k for k in set(values) | set(preview) if values.get(k) != preview.get(k)}
+    if not changed:
+        return
+
+    preview.clear()
+    preview.update(values)
+    for sprite in list(drawn.values()):
+        if sprite.person_name in changed:
+            sprite.make_dirty()
+            renpy.display.render.redraw(sprite, 0)
+
+
+# Thumbnails ##################################################################
+
+
+class Thumbnail(renpy.display.core.Displayable):
+    """An expression in the grid.
+
+    Loading one takes several milliseconds, so only a few are loaded in each frame
+    and the others stay empty until it is their turn."""
+
+    # Seconds of loading per frame.
+    BUDGET = 0.012
+
+    # What each thumbnail shows -> the thumbnail.
+    cache = {}
+    # (body, pose) -> the part of the sprite with the face.
+    crops = {}
+
+    frame = None
+    spent = 0
+
+    def __init__(self, size, make_image):
+        super().__init__()
+        self.size = size
+        self.make_image = make_image
+        self.image = None
+
+    def render(self, width, height, st, at):
+        rv = renpy.display.render.Render(self.size, self.size)
+
+        if self.image is None:
+            frame = renpy.display.interface.frame_time
+            if frame != Thumbnail.frame:
+                Thumbnail.frame = frame
+                Thumbnail.spent = 0
+            if Thumbnail.spent >= self.BUDGET:
+                renpy.display.render.redraw(self, 0)
+                return rv
+
+            start = time.perf_counter()
+            self.image = self.make_image()
+            image = renpy.display.render.render(self.image, width, height, st, at)
+            Thumbnail.spent += time.perf_counter() - start
+        else:
+            image = renpy.display.render.render(self.image, width, height, st, at)
+
+        rv.blit(image, (0, 0))
+        return rv
+
+
+# Editor state ################################################################
+
+
+class Editor(Transient):
+    def __init__(self):
+        self.active = False
+        self.side = 1.0
+        self.docked = True
+        self.zoomed = False
+        self.script_scroll = renpy.display.behavior.Adjustment(range=0, value=0)
+        self.reset()
+        self.undo_stack = []
+        self.message = ""
+        self.transition = "exchange"
+
+    def reset(self):
+        self.place = None
+        self.beat = None
+        self.characters = []
+        self.staged = {}
+        self.mode = "expressions"
+        self.background_choice = None
+        self.audio_staged = {}
+        self.audio_slot_key = None
+        self.hover = None
+        self.char_key = None
+        self.slot_key = None
+        self.pose = None
+        self.blush = False
+        self.error = ""
+        self.view = None
+
+    # Reading
+
+    def toggle(self):
+        self.active = not self.active
+        self.reset()
+        self.message = ""
+        set_preview({})
+
+    def sync(self):
+        """Called at the start of each interaction; rereads the script when the line changes."""
+        if not self.active or renpy.game.context().current is None:
+            return
+
+        if renpy.config.skipping:
+            # Nothing can be edited now. Read the line where skipping stops.
+            self.place = None
+            self.hover = None
+            set_preview({})
+            return
+
+        node = renpy.game.script.lookup(renpy.game.context().current)
+        if isinstance(node, renpy.ast.With):
+            # A transition on the way to the next line.
+            return
+
+        place = node.name, len(renpy.game.log.log), len(self.undo_stack)
+        if place == self.place:
+            return
+
+        char_key, side_message = self.char_key, self.message
+        self.reset()
+        self.place = place
+        self.message = side_message
+        set_preview({})
+
+        try:
+            self.beat = current_beat()
+            self.characters = current_characters(self.beat)
+        except EditError as e:
+            self.error = str(e)
+            return
+
+        if self.characters:
+            keys = [i.key for i in self.characters]
+            self.select(char_key if char_key in keys else self.speaker_key() or keys[0])
+
+    def speaker_key(self):
+        speaker = getattr(renpy.store, "_speaker", None)
+        for i in self.characters:
+            if i.person is speaker:
+                return i.key
+        return None
+
+    @property
+    def char(self):
+        for i in self.characters:
+            if i.key == self.char_key:
+                return i
+        return None
+
+    def value(self, char=None, slot_key=0):
+        """The chosen or existing value of a slot. KEEP if there is no show statement."""
+        char = char or self.char
+        key = self.slot_key if slot_key == 0 else slot_key
+        staged = self.staged.get(char.key, {})
+        if key in staged:
+            return staged[key]
+        slot = char.slot(key)
+        return slot.value if slot else KEEP
+
+    def shown_value(self):
+        """The expression to highlight: the one of the slot, or else what is on screen."""
+        value = self.value()
+        if value != KEEP:
+            return value
+        slot = self.char.slot(self.slot_key)
+        if slot is None:
+            return self.char.live
+        prev = self.beat.previous_slot(slot, self.char.tag, self.char.layer)
+        return prev.value if prev else self.char.live
+
+    def has_staged(self):
+        return bool(self.staged or self.background_choice is not None or self.audio_staged)
+
+    def background_original(self):
+        slot = self.beat.background_slot()
+        return slot.value if slot else current_background()
+
+    def background_value(self):
+        return self.background_choice or self.background_original()
+
+    def backgrounds(self):
+        rv = available_backgrounds()
+        current = self.background_original()
+        if current and current not in rv:
+            rv.append(current)
+        return rv
+
+    def audio_slots(self, channel):
+        return self.beat.audio_slots(channel)
+
+    def audio_original(self):
+        slot = next((i for i in self.audio_slots(self.mode) if i.key == self.audio_slot_key), None)
+        return slot.value if slot else KEEP
+
+    def audio_value(self):
+        key = self.mode, self.audio_slot_key
+        return self.audio_staged.get(key, self.audio_original())
+
+    def audio_choices(self):
+        rv = available_audio(self.mode)
+        current = self.audio_original()
+        if current != KEEP and current not in rv:
+            rv.append(current)
+        return rv
+
+    # Choosing
+
+    def select_mode(self, mode):
+        self.mode = mode
+        if mode in ("sound", "music"):
+            slots = self.audio_slots(mode)
+            self.audio_slot_key = slots[0].key if slots else None
+
+    def choose_background(self, value):
+        self.background_choice = None if value is None or value == self.background_original() else value
+        self.message = ""
+
+    def select_audio_slot(self, key):
+        self.audio_slot_key = key
+
+    def choose_audio(self, value):
+        key = self.mode, self.audio_slot_key
+        if value is None or value == self.audio_original():
+            self.audio_staged.pop(key, None)
+        else:
+            self.audio_staged[key] = value
+        self.message = ""
+
+    def select(self, key):
+        self.char_key = key
+        slots = self.char.slots
+        self.select_slot(slots[0].key if slots else None)
+
+    def select_slot(self, key):
+        self.slot_key = key
+        emotion, self.blush = self.shown_value()
+        self.pose = emotion.rpartition("_")[0]
+        self.hover = None
+        self.update_preview()
+
+    def choose(self, value):
+        char = self.char
+        slot = char.slot(self.slot_key)
+        values = self.staged.setdefault(char.key, {})
+
+        if value == (slot.value if slot else KEEP):
+            values.pop(self.slot_key, None)
+        else:
+            values[self.slot_key] = value
+        if not values:
+            del self.staged[char.key]
+
+        self.message = ""
+        self.hover = None
+        self.update_preview()
+
+    def toggle_blush(self):
+        self.blush = not self.blush
+        value = self.value()
+        if value != KEEP:
+            self.choose((value[0], self.blush))
+
+    def set_hover(self, value):
+        self.hover = value
+        self.update_preview()
+
+    def update_preview(self):
+        values = {}
+        for char in self.characters:
+            staged = self.staged.get(char.key)
+            if staged:
+                key = self.slot_key if char.key == self.char_key and self.slot_key in staged else list(staged)[-1]
+                value = staged[key]
+                if value == KEEP:
+                    slot = char.slot(key)
+                    prev = self.beat.previous_slot(slot, char.tag, char.layer) if slot else None
+                    value = prev.value if prev else char.live
+                if char.is_live(key) and char.has(value, key):
+                    values[char.person_name] = value
+        if self.hover and self.char and self.char.is_live(self.slot_key):
+            values[self.char.person_name] = self.hover
+        set_preview(values)
+
+    # Writing
+
+    def cancel(self):
+        self.staged = {}
+        self.background_choice = None
+        self.audio_staged = {}
+        self.message = ""
+        self.update_preview()
+
+    def edits(self):
+        return build_edits(
+            self.beat,
+            self.characters,
+            self.staged,
+            self.transition,
+            self.background_choice,
+            self.audio_staged,
+        )
+
+    def diff(self):
+        """What `save` is going to change."""
+        try:
+            return diff_edits(self.beat.script, self.edits())
+        except EditError as e:
+            return [("!", self.beat.anchor.start, str(e))]
+
+    def script_view(self, height, row_height, context):
+        """(rows, adjustment, error) for showing the script in a viewport."""
+        key = self.place, repr(self.staged), self.background_choice, repr(self.audio_staged)
+        if self.view is None or self.view[0] != key:
+            error = ""
+            try:
+                edits = self.edits()
+            except EditError as e:
+                edits, error = [], str(e)
+            rows = script_rows(self.beat, edits, context)
+
+            # Start at the current line. After a choice, only scroll if the change is out of sight.
+            end = max(0, len(rows) * row_height - height)
+            top = self.script_scroll.value if self.view and self.view[0][0] == self.place else end
+            changed = [i for i, row in enumerate(rows) if row[0] != " "]
+            if changed:
+                top = max(top, (changed[-1] + 1) * row_height - height)
+                top = min(top, changed[0] * row_height)
+            self.script_scroll.step = 3 * row_height
+            self.script_scroll.range = end
+            self.script_scroll.value = min(max(top, 0), end)
+            self.view = key, rows, error
+        return self.view[1], self.script_scroll, self.view[2]
+
+    def save(self):
+        try:
+            edits = self.edits()
+            inverse = apply_edits(self.beat.script.filename, edits)
+        except (EditError, OSError) as e:
+            self.message = str(e)
+            return False
+
+        if inverse:
+            self.undo_stack.append((self.beat.script.filename, inverse))
+        self.message = "Saved."
+        self.finish()
+        return True
+
+    def undo(self):
+        filename, edits = self.undo_stack[-1]
+        try:
+            apply_edits(filename, edits)
+        except (EditError, OSError) as e:
+            self.message = str(e)
+            return False
+
+        self.undo_stack.pop()
+        self.message = "Undone at {}:{}.".format(filename.rpartition("/")[2], edits[0][0])
+        self.finish()
+        return True
+
+    def finish(self):
+        self.staged = {}
+        self.background_choice = None
+        self.audio_staged = {}
+        self.hover = None
+        self.place = None
+        set_preview({})
+
+
+editor = Editor()
+
+
+def start(time_loaded):
+    """Called each time the script is loaded.
+
+    Ren'Py keeps this module in memory when it reloads the script, so everything
+    that refers to the old script has to be cleared here."""
+    global loaded_at
+    loaded_at = time_loaded
+
+    Script.cache.clear()
+    Script.written.clear()
+    preview.clear()
+    drawn.clear()
+    Thumbnail.cache.clear()
+    Thumbnail.crops.clear()
+    editor.reset()
+    editor.message = ""
+    editor.undo_stack.clear()
+    install_preview()
