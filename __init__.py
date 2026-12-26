@@ -1369,6 +1369,13 @@ class Editor(Transient):
             rv.append((current, current))
         return rv
 
+    def audio_rows(self, columns):
+        choices = self.audio_choices()
+        return [
+            choices[i : i + columns]
+            for i in range(0, len(choices), columns)
+        ]
+
     # Choosing
 
     def select_mode(self, mode):

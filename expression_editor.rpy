@@ -530,27 +530,30 @@ screen expression_editor_audio_grid(ee, editor, channel):
 
     $ value = editor.audio_value()
 
-    vpgrid:
-        cols ee.COLUMNS
-        spacing 4
+    viewport:
         mousewheel True
         draggable False
         scrollbars "vertical"
-        for label, expression in editor.audio_choices():
-            button:
-                xsize ee.THUMB + 4
-                yminimum 54
-                padding (2, 2)
-                action Function(ee.do, "choose_audio", expression)
-                selected value == expression
-                text label:
-                    size 11
-                    xsize ee.THUMB
-                    layout "tex"
-                    language "anywhere"
-                    text_align 0.5
-                    xalign 0.5
-                    yalign 0.5
+        vbox:
+            spacing 4
+            for row in editor.audio_rows(ee.COLUMNS):
+                hbox:
+                    spacing 4
+                    for label, expression in row:
+                        button:
+                            xsize ee.THUMB + 4
+                            yminimum 54
+                            padding (2, 2)
+                            action Function(ee.do, "choose_audio", expression)
+                            selected value == expression
+                            text label:
+                                size 11
+                                xsize ee.THUMB
+                                layout "tex"
+                                language "anywhere"
+                                text_align 0.5
+                                xalign 0.5
+                                yalign 0.5
 
 
 screen expression_editor_grid(ee, editor, char, emotions):
