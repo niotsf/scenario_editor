@@ -6,7 +6,8 @@ To use: press F6 while in-game.
 
 The editor has tabs for expressions, outfits, body operations, backgrounds, sounds,
 and music. Body operations include direct body changes, separate morph begin/do/end
-phases, possession, body swaps, cloning, and exspirit. Choices
+phases, possession, body swaps, cloning, and exspirit. Movement can place characters
+at preset positions, change their facing, and use an animated move transition. Choices
 are staged until Save, and are written to the current beat's script.
 
 For more info, visit the TFGA thread.

@@ -884,7 +884,7 @@ def replace_body_command(text, commands):
 
 def build_edits(beat, characters, staged, transition="exchange",
                 background_choice=None, audio_staged=None, outfit_staged=None,
-                body_staged=None):
+                body_staged=None, movement_staged=None):
     """Turns {character key: {slot key or None: value}} into [(start, end, new lines)].
 
     `None` as slot key stands for a new `show` statement."""
@@ -893,6 +893,7 @@ def build_edits(beat, characters, staged, transition="exchange",
     removed = set()
     added = []
     body_added = []
+    movement_added = []
     outfit_added = []
     scene_added = []
 
@@ -931,6 +932,41 @@ def build_edits(beat, characters, staged, transition="exchange",
             lines[i : i + 1] = replace_body_command(lines[i], commands)
         else:
             body_added.extend(commands)
+
+    def body_preview(char):
+        for _key, (_command, preview) in (body_staged or {}).items():
+            if char.key in preview:
+                return preview[char.key]
+        return None
+
+    def expression_for(char):
+        values = staged.get(char.key, {})
+        if values:
+            value = values[list(values)[-1]]
+            if value != KEEP:
+                return value
+        preview = body_preview(char)
+        if preview:
+            return preview[2]
+        return char.live
+
+    for char in characters:
+        movement = (movement_staged or {}).get(char.key)
+        if movement is None:
+            continue
+        position, facing, move_transition = movement
+        emotion = expression_for(char)
+        line = "show {} {}".format(char.person_name, value_text(emotion))
+        if char.tag != char.person_name:
+            line += " as " + char.tag
+        if char.layer != renpy.exports.default_layer(None, char.tag):
+            line += " onlayer " + char.layer
+        line += " at " + position
+        if facing:
+            line += ", " + facing
+        if move_transition:
+            line += " with " + move_transition
+        movement_added.append(line)
 
     for char in characters:
         for key, value in sorted(staged.get(char.key, {}).items(), key=lambda i: i[0] or (0, 0), reverse=True):
@@ -1013,7 +1049,7 @@ def build_edits(beat, characters, staged, transition="exchange",
     indent = " " * beat.indent
     insert_at, has_with = beat.insert_line()
 
-    added = scene_added + body_added + outfit_added + added
+    added = scene_added + body_added + outfit_added + movement_added + added
     if added:
         lines = [indent + i + eol for i in added]
         if not has_with:
@@ -1372,6 +1408,7 @@ class Editor(Transient):
         self.staged = {}
         self.outfit_staged = {}
         self.body_staged = {}
+        self.movement_staged = {}
         self.mode = "expressions"
         self.background_choice = None
         self.audio_staged = {}
@@ -1387,6 +1424,9 @@ class Editor(Transient):
         self.body_outfit = None
         self.body_target = None
         self.body_emotion = None
+        self.movement_position = "center"
+        self.movement_facing = None
+        self.movement_transition = "move"
         self.error = ""
         self.view = None
 
@@ -1473,7 +1513,7 @@ class Editor(Transient):
 
     def has_staged(self):
         return bool(
-            self.staged or self.outfit_staged or self.body_staged
+            self.staged or self.outfit_staged or self.body_staged or self.movement_staged
             or self.background_choice is not None or self.audio_staged
         )
 
@@ -1577,6 +1617,18 @@ class Editor(Transient):
     def body_staged_for(self, char):
         return any(char.key in key for key in self.body_staged)
 
+    def movement_choices(self):
+        return ["left", "centerleft", "center", "centerright", "right"]
+
+    def movement_staged_for(self, char):
+        return char.key in self.movement_staged
+
+    def movement_value(self):
+        return self.movement_staged.get(
+            self.char.key,
+            (self.movement_position, self.movement_facing, self.movement_transition),
+        )
+
     def body_preview_for(self, char):
         begin = next(
             (
@@ -1644,6 +1696,15 @@ class Editor(Transient):
     def choose_body_target(self, value):
         self.body_target = value
 
+    def choose_movement_position(self, value):
+        self.movement_position = value
+
+    def choose_movement_facing(self, value):
+        self.movement_facing = value
+
+    def choose_movement_transition(self, value):
+        self.movement_transition = value
+
     def choose_body_emotion(self, value):
         self.body_emotion = (value, False)
 
@@ -1673,6 +1734,19 @@ class Editor(Transient):
                 del self.body_staged[key]
         self.message = ""
         self.update_preview()
+
+    def clear_movement(self):
+        if self.char:
+            self.movement_staged.pop(self.char.key, None)
+        self.message = ""
+
+    def stage_movement(self):
+        self.movement_staged[self.char.key] = (
+            self.movement_position,
+            self.movement_facing,
+            self.movement_transition,
+        )
+        self.message = ""
 
     def stage_body(self):
         char = self.char
@@ -1774,6 +1848,13 @@ class Editor(Transient):
         self.body_outfit = self.char.person.outfit
         self.body_target = next(iter(self.body_targets()), None)
         self.body_emotion = self.shown_value()
+        movement = self.movement_staged.get(key)
+        if movement:
+            self.movement_position, self.movement_facing, self.movement_transition = movement
+        else:
+            self.movement_position = "center"
+            self.movement_facing = None
+            self.movement_transition = "move"
         slots = self.char.slots
         self.select_slot(slots[0].key if slots else None)
 
@@ -1866,6 +1947,7 @@ class Editor(Transient):
         self.staged = {}
         self.outfit_staged = {}
         self.body_staged = {}
+        self.movement_staged = {}
         self.background_choice = None
         self.audio_staged = {}
         self.message = ""
@@ -1882,6 +1964,7 @@ class Editor(Transient):
             self.audio_staged,
             self.outfit_staged,
             self.body_staged,
+            self.movement_staged,
         )
 
     def diff(self):
@@ -1898,6 +1981,7 @@ class Editor(Transient):
             repr(self.staged),
             repr(self.outfit_staged),
             repr(self.body_staged),
+            repr(self.movement_staged),
             self.background_choice,
             repr(self.audio_staged),
         )
@@ -1953,6 +2037,7 @@ class Editor(Transient):
         self.staged = {}
         self.outfit_staged = {}
         self.body_staged = {}
+        self.movement_staged = {}
         self.background_choice = None
         self.audio_staged = {}
         self.hover = None

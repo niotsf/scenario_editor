@@ -287,6 +287,7 @@ screen expression_editor():
                         textbutton "Expressions" action Function(ee.do, "select_mode", "expressions") selected editor.mode == "expressions"
                         textbutton "Outfits" action Function(ee.do, "select_mode", "outfits") selected editor.mode == "outfits"
                         textbutton "Body" action Function(ee.do, "select_mode", "body") selected editor.mode == "body"
+                        textbutton "Movement" action Function(ee.do, "select_mode", "movement") selected editor.mode == "movement"
                         textbutton "Background" action Function(ee.do, "select_mode", "background") selected editor.mode == "background"
                         textbutton "Sound" action Function(ee.do, "select_mode", "sound") selected editor.mode == "sound"
                         textbutton "Music" action Function(ee.do, "select_mode", "music") selected editor.mode == "music"
@@ -305,6 +306,10 @@ screen expression_editor():
                         text "There are no characters on screen."
                     elif editor.mode == "body":
                         use expression_editor_body(ee, editor, char)
+                    elif editor.mode == "movement" and not char:
+                        text "There are no characters on screen."
+                    elif editor.mode == "movement":
+                        use expression_editor_movement(ee, editor, char)
                     elif editor.mode == "background":
                         use expression_editor_background(ee, editor)
                     else:
@@ -318,6 +323,8 @@ screen expression_editor():
                         use expression_editor_outfits_grid(ee, editor, char)
                     elif editor.mode == "body" and char:
                         use expression_editor_body_grid(ee, editor, char)
+                    elif editor.mode == "movement" and char:
+                        use expression_editor_movement_grid(ee, editor, char)
                     elif editor.mode == "background":
                         use expression_editor_background_grid(ee, editor)
                     elif editor.mode in ("sound", "music"):
@@ -575,6 +582,61 @@ screen expression_editor_body(ee, editor, char):
                     sensitive editor.body_staged_for(char)
 
 
+screen expression_editor_movement(ee, editor, char):
+    style_prefix "exed"
+
+    viewport:
+        xfill True
+        ymaximum 250
+        mousewheel True
+        draggable True
+        scrollbars "vertical"
+
+        vbox:
+                    spacing 8
+
+                    text "Characters"
+                    hbox:
+                        box_wrap True
+                        spacing 4
+                        box_wrap_spacing 4
+                        for i in editor.characters:
+                            textbutton "[i.label!q]" + ("*" if editor.movement_staged_for(i) else ""):
+                                action Function(ee.do, "select", i.key)
+                                selected i is char
+
+                    text "Facing"
+                    hbox:
+                        spacing 4
+                        textbutton "Keep":
+                            action Function(ee.do, "choose_movement_facing", None)
+                            selected editor.movement_facing is None
+                        textbutton "Face left":
+                            action Function(ee.do, "choose_movement_facing", "faceleft")
+                            selected editor.movement_facing == "faceleft"
+                        textbutton "Face right":
+                            action Function(ee.do, "choose_movement_facing", "faceright")
+                            selected editor.movement_facing == "faceright"
+
+                    text "Transition"
+                    hbox:
+                        spacing 4
+                        textbutton "Instant":
+                            action Function(ee.do, "choose_movement_transition", None)
+                            selected editor.movement_transition is None
+                        textbutton "Move":
+                            action Function(ee.do, "choose_movement_transition", "move")
+                            selected editor.movement_transition == "move"
+
+                    hbox:
+                        spacing 4
+                        textbutton "Apply":
+                            action Function(ee.do, "stage_movement")
+                        textbutton "No change":
+                            action Function(ee.do, "clear_movement")
+                            sensitive editor.movement_staged_for(char)
+
+
 screen expression_editor_background(ee, editor):
     style_prefix "exed"
 
@@ -755,6 +817,33 @@ screen expression_editor_body_grid(ee, editor, char):
                 else:
                     action Function(ee.do, "choose_body_target", i)
                 selected editor.body_selected(i)
+                text i:
+                    size 12
+                    xsize size
+                    layout "tex"
+                    language "anywhere"
+                    text_align 0.5
+                    xalign 0.5
+                    yalign 0.5
+
+
+screen expression_editor_movement_grid(ee, editor, char):
+    style_prefix "exed"
+
+    $ size = ee.ZOOM_THUMB if editor.zoomed else ee.THUMB
+
+    vpgrid:
+        cols (ee.ZOOM_COLUMNS if editor.zoomed else ee.COLUMNS)
+        spacing 4
+        mousewheel True
+        draggable False
+        scrollbars "vertical"
+        for i in editor.movement_choices():
+            button:
+                padding (2, 2)
+                xysize (size + 4, size + 4)
+                action Function(ee.do, "choose_movement_position", i)
+                selected editor.movement_position == i
                 text i:
                     size 12
                     xsize size
