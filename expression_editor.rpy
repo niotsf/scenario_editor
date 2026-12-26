@@ -286,6 +286,7 @@ screen expression_editor():
                         spacing 4
                         textbutton "Expressions" action Function(ee.do, "select_mode", "expressions") selected editor.mode == "expressions"
                         textbutton "Outfits" action Function(ee.do, "select_mode", "outfits") selected editor.mode == "outfits"
+                        textbutton "Body" action Function(ee.do, "select_mode", "body") selected editor.mode == "body"
                         textbutton "Background" action Function(ee.do, "select_mode", "background") selected editor.mode == "background"
                         textbutton "Sound" action Function(ee.do, "select_mode", "sound") selected editor.mode == "sound"
                         textbutton "Music" action Function(ee.do, "select_mode", "music") selected editor.mode == "music"
@@ -300,6 +301,10 @@ screen expression_editor():
                         text "There are no characters on screen."
                     elif editor.mode == "outfits":
                         use expression_editor_outfits(ee, editor, char)
+                    elif editor.mode == "body" and not char:
+                        text "There are no characters on screen."
+                    elif editor.mode == "body":
+                        use expression_editor_body(ee, editor, char)
                     elif editor.mode == "background":
                         use expression_editor_background(ee, editor)
                     else:
@@ -311,6 +316,8 @@ screen expression_editor():
                         use expression_editor_grid(ee, editor, char, poses[editor.pose])
                     elif editor.mode == "outfits" and char:
                         use expression_editor_outfits_grid(ee, editor, char)
+                    elif editor.mode == "body" and char:
+                        use expression_editor_body_grid(ee, editor, char)
                     elif editor.mode == "background":
                         use expression_editor_background_grid(ee, editor)
                     elif editor.mode in ("sound", "music"):
@@ -483,6 +490,69 @@ screen expression_editor_outfits(ee, editor, char):
     text "Current: " + editor.outfit_value(char)
 
 
+screen expression_editor_body(ee, editor, char):
+    style_prefix "exed"
+
+    hbox:
+        box_wrap True
+        spacing 4
+        box_wrap_spacing 4
+        for i in editor.characters:
+            textbutton "[i.label!q]" + ("*" if editor.body_staged_for(i) else ""):
+                action Function(ee.do, "select", i.key)
+                selected i is char
+
+    hbox:
+        box_wrap True
+        spacing 4
+        box_wrap_spacing 4
+        for operation in ("body", "morph", "possess", "swap", "clone", "exspirit"):
+            textbutton operation.capitalize():
+                action Function(ee.do, "choose_body_operation", operation)
+                selected editor.body_operation == operation
+
+    text "Current body: " + char.person.body
+
+    if editor.body_operation in ("body", "morph"):
+        text "Target body: " + (editor.body_name or "none")
+        hbox:
+            box_wrap True
+            spacing 4
+            box_wrap_spacing 4
+            for i in editor.body_outfits():
+                textbutton i:
+                    action Function(ee.do, "choose_body_outfit", i)
+                    selected editor.body_outfit == i
+        hbox:
+            box_wrap True
+            spacing 4
+            box_wrap_spacing 4
+            for i in editor.body_emotions():
+                textbutton i:
+                    action Function(ee.do, "choose_body_emotion", i)
+                    selected editor.body_emotion and editor.body_emotion[0] == i
+    elif editor.body_operation != "exspirit":
+        text "Target person: " + (editor.body_target or "none")
+    else:
+        text "Expression: " + (ee.core.value_text(editor.body_emotion) if editor.body_emotion else "none")
+
+    hbox:
+        spacing 4
+        textbutton "Apply":
+            action Function(ee.do, "stage_body")
+            sensitive (
+                editor.body_emotion is not None
+                and (
+                    (editor.body_operation in ("body", "morph") and editor.body_outfit is not None)
+                    or editor.body_operation == "exspirit"
+                    or editor.body_target is not None
+                )
+            )
+        textbutton "No change":
+            action Function(ee.do, "clear_body")
+            sensitive editor.body_staged_for(char)
+
+
 screen expression_editor_background(ee, editor):
     style_prefix "exed"
 
@@ -641,3 +711,33 @@ screen expression_editor_outfits_grid(ee, editor, char):
                         text_align 0.5
                         xalign 0.5
                         outlines [(1, "#000", 0, 0)]
+
+
+screen expression_editor_body_grid(ee, editor, char):
+    style_prefix "exed"
+
+    $ size = ee.ZOOM_THUMB if editor.zoomed else ee.THUMB
+
+    vpgrid:
+        cols (ee.ZOOM_COLUMNS if editor.zoomed else ee.COLUMNS)
+        spacing 4
+        mousewheel True
+        draggable False
+        scrollbars "vertical"
+        for i in editor.body_choices():
+            button:
+                padding (2, 2)
+                xysize (size + 4, size + 4)
+                if editor.body_operation in ("body", "morph"):
+                    action Function(ee.do, "choose_body_name", i)
+                else:
+                    action Function(ee.do, "choose_body_target", i)
+                selected editor.body_selected(i)
+                text i:
+                    size 12
+                    xsize size
+                    layout "tex"
+                    language "anywhere"
+                    text_align 0.5
+                    xalign 0.5
+                    yalign 0.5

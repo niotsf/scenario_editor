@@ -857,7 +857,8 @@ def replace_outfit(text, slot, value):
 
 
 def build_edits(beat, characters, staged, transition="exchange",
-                background_choice=None, audio_staged=None, outfit_staged=None):
+                background_choice=None, audio_staged=None, outfit_staged=None,
+                body_staged=None):
     """Turns {character key: {slot key or None: value}} into [(start, end, new lines)].
 
     `None` as slot key stands for a new `show` statement."""
@@ -865,6 +866,9 @@ def build_edits(beat, characters, staged, transition="exchange",
     edits = {}  # start -> (statement, lines)
     removed = set()
     added = []
+    body_added = []
+    outfit_added = []
+    scene_added = []
 
     def chosen(char, slot):
         value = staged.get(char.key, {}).get(slot.key, slot.value)
@@ -872,6 +876,9 @@ def build_edits(beat, characters, staged, transition="exchange",
             return value
         prev = beat.previous_slot(slot, char.tag, char.layer)
         return chosen(char, prev) if prev else None
+
+    for command, _preview in (body_staged or {}).values():
+        body_added.extend(command if isinstance(command, (list, tuple)) else [command])
 
     for char in characters:
         for key, value in sorted(staged.get(char.key, {}).items(), key=lambda i: i[0] or (0, 0), reverse=True):
@@ -917,7 +924,7 @@ def build_edits(beat, characters, staged, transition="exchange",
             i = slot.line - s.start
             lines[i] = replace_outfit(lines[i], slot, value)
         else:
-            added.insert(0, "outfit {} {}".format(char.person_name, value))
+            outfit_added.append("outfit {} {}".format(char.person_name, value))
 
     if background_choice is not None:
         slot = beat.background_slot()
@@ -927,7 +934,7 @@ def build_edits(beat, characters, staged, transition="exchange",
             i = slot.line - s.start
             lines[i] = replace_background(lines[i], slot, background_choice)
         else:
-            added.insert(0, "scene " + background_choice)
+            scene_added.append("scene " + background_choice)
 
     for (channel, key), value in sorted(
         (audio_staged or {}).items(),
@@ -954,6 +961,7 @@ def build_edits(beat, characters, staged, transition="exchange",
     indent = " " * beat.indent
     insert_at, has_with = beat.insert_line()
 
+    added = scene_added + body_added + outfit_added + added
     if added:
         lines = [indent + i + eol for i in added]
         if not has_with:
@@ -1195,7 +1203,7 @@ def statement_head(nodes, line):
 
 # Live preview ################################################################
 
-# person name -> (emotion, blush, outfit). Only changes what is drawn: the
+# person name -> (emotion, blush, outfit, body). Only changes what is drawn: the
 # transforms around the sprite, and so all animations, are left running.
 preview = {}
 
@@ -1217,12 +1225,12 @@ def install_preview():
             return original(self, fatal)
 
         person = getattr(renpy.store, self.person_name)
-        saved = self.emotion, self.blushing, person.outfit
-        self.emotion, self.blushing, person.outfit = value
+        saved = self.emotion, self.blushing, person.outfit, person.body
+        self.emotion, self.blushing, person.outfit, person.body = value
         try:
             return original(self, fatal)
         finally:
-            self.emotion, self.blushing, person.outfit = saved
+            self.emotion, self.blushing, person.outfit, person.body = saved
 
     CharacterSprite._expression_editor_original = original
     CharacterSprite._get_objects_and_images = _get_objects_and_images
@@ -1311,6 +1319,7 @@ class Editor(Transient):
         self.characters = []
         self.staged = {}
         self.outfit_staged = {}
+        self.body_staged = {}
         self.mode = "expressions"
         self.background_choice = None
         self.audio_staged = {}
@@ -1321,6 +1330,11 @@ class Editor(Transient):
         self.slot_key = None
         self.pose = None
         self.blush = False
+        self.body_operation = "body"
+        self.body_name = None
+        self.body_outfit = None
+        self.body_target = None
+        self.body_emotion = None
         self.error = ""
         self.view = None
 
@@ -1406,7 +1420,10 @@ class Editor(Transient):
         return prev.value if prev else self.char.live
 
     def has_staged(self):
-        return bool(self.staged or self.outfit_staged or self.background_choice is not None or self.audio_staged)
+        return bool(
+            self.staged or self.outfit_staged or self.body_staged
+            or self.background_choice is not None or self.audio_staged
+        )
 
     def background_original(self):
         slot = self.beat.background_slot()
@@ -1468,6 +1485,52 @@ class Editor(Transient):
         rv.accessories = set(base.accessories)
         return rv
 
+    def body_bodies(self):
+        return sorted(renpy.store.bodies, key=renpy.store.natural_sort_key)
+
+    def body_outfits(self):
+        body = renpy.store.bodies.get(self.body_name)
+        if body is None:
+            return []
+        return sorted(body.all_outfits, key=renpy.store.natural_sort_key)
+
+    def body_emotions(self):
+        if not self.body_name or not self.body_outfit:
+            return []
+        look = Look(self.body_name, self.body_outfit)
+        rv = []
+        for emotions in poses_of(look).values():
+            rv.extend(emotions)
+        return sorted(set(rv), key=renpy.store.natural_sort_key)
+
+    def body_targets(self):
+        current = self.char.person_name if self.char else None
+        return sorted(
+            (i for i in renpy.store.characters if i != current and not i.endswith("Ghost")),
+            key=renpy.store.natural_sort_key,
+        )
+
+    def body_choices(self):
+        if self.body_operation in ("body", "morph"):
+            return self.body_bodies()
+        if self.body_operation == "exspirit":
+            return []
+        return self.body_targets()
+
+    def body_selected(self, value):
+        if self.body_operation in ("body", "morph"):
+            return value == self.body_name
+        return value == self.body_target
+
+    def body_staged_for(self, char):
+        return any(char.key in key for key in self.body_staged)
+
+    def body_preview_for(self, char):
+        for _key, (_command, preview) in self.body_staged.items():
+            if char.key in preview:
+                return preview[char.key]
+        return None
+
     # Choosing
 
     def select_mode(self, mode):
@@ -1493,6 +1556,129 @@ class Editor(Transient):
             self.audio_staged[key] = value
         self.message = ""
 
+    def choose_body_operation(self, value):
+        self.body_operation = value
+        if value in ("possess", "clone", "swap", "exspirit"):
+            targets = self.body_targets()
+            self.body_target = targets[0] if targets else None
+        self.message = ""
+
+    def choose_body_name(self, value):
+        self.body_name = value
+        body = renpy.store.bodies[value]
+        self.body_outfit = body.default_outfit
+        emotions = self.body_emotions()
+        if emotions:
+            self.body_emotion = (emotions[0], False)
+
+    def choose_body_outfit(self, value):
+        self.body_outfit = value
+        emotions = self.body_emotions()
+        if emotions:
+            emotion = self.body_emotion[0] if self.body_emotion else None
+            if emotion not in emotions:
+                self.body_emotion = (emotions[0], False)
+
+    def choose_body_target(self, value):
+        self.body_target = value
+
+    def choose_body_emotion(self, value):
+        self.body_emotion = (value, False)
+
+    def target_emotion(self):
+        target_char = next(
+            (i for i in self.characters if i.person_name == self.body_target),
+            None,
+        )
+        target_key = target_char.key if target_char else self.body_target
+        if target_char:
+            return target_char.live
+        target = getattr(renpy.store, self.body_target)
+        body = renpy.store.bodies[target.body.replace("Ghost", "")]
+        for pose_name in sorted(body.poses):
+            pose = body.poses[pose_name]
+            if target.outfit not in pose.outfits:
+                continue
+            for face in sorted(pose.faces, key=renpy.store.natural_sort_key):
+                if pose.select_face_img(face, False, target.outfit, target.accessories):
+                    return "{}_{}".format(pose_name, face), False
+        return "b_1", False
+
+    def clear_body(self):
+        if self.char:
+            keys = [key for key in self.body_staged if self.char.key in key]
+            for key in keys:
+                del self.body_staged[key]
+        self.message = ""
+        self.update_preview()
+
+    def stage_body(self):
+        char = self.char
+        operation = self.body_operation
+        emotion = value_text(self.body_emotion)
+        preview = {}
+
+        keys = [key for key in self.body_staged if char.key in key]
+        for key in keys:
+            del self.body_staged[key]
+
+        if operation in ("body", "morph"):
+            if operation == "body":
+                command = "body {} {} {}".format(
+                    char.person_name, self.body_name, self.body_outfit
+                )
+            else:
+                command = [
+                    "morph begin magic {} {} {} {}".format(
+                        char.person_name, self.body_name, self.body_outfit, emotion
+                    ),
+                    "morph do {}".format(char.person_name),
+                    "morph end {}".format(char.person_name),
+                ]
+            preview[char.key] = (self.body_name, self.body_outfit, self.body_emotion)
+            key = ("body", char.key)
+        elif operation == "possess":
+            target = getattr(renpy.store, self.body_target)
+            command = "possess {} {} {}".format(
+                char.person_name, self.body_target, emotion
+            )
+            preview[char.key] = (target.body, target.outfit, self.body_emotion)
+            key = ("body", char.key)
+        elif operation == "clone":
+            target = getattr(renpy.store, self.body_target)
+            command = "clone {} {}".format(char.person_name, self.body_target)
+            preview[char.key] = (target.body, target.outfit, self.body_emotion)
+            key = ("body", char.key)
+        elif operation == "swap":
+            target = getattr(renpy.store, self.body_target)
+            current = value_text(self.body_emotion)
+            target_emotion = value_text(self.target_emotion())
+            command = "swap {} {}:{}, {} {}:{}".format(
+                char.person_name, current, current,
+                self.body_target, target_emotion, target_emotion,
+            )
+            preview[char.key] = (target.body, target.outfit, self.target_emotion())
+            target_char = next(
+                (i for i in self.characters if i.person_name == self.body_target),
+                None,
+            )
+            if target_char:
+                keys = [key for key in self.body_staged if target_char.key in key]
+                for key in keys:
+                    del self.body_staged[key]
+                preview[target_char.key] = (
+                    char.person.body, char.person.outfit, self.body_emotion
+                )
+            key = ("swap", char.key, target_key)
+        else:
+            command = "exspirit {} {}".format(char.person_name, emotion)
+            preview[char.key] = (char.person.body, char.person.outfit, self.body_emotion)
+            key = ("body", char.key)
+
+        self.body_staged[key] = command, preview
+        self.message = ""
+        self.update_preview()
+
     def choose_outfit(self, value):
         char = self.char
         if value == self.outfit_original(char):
@@ -1505,6 +1691,10 @@ class Editor(Transient):
 
     def select(self, key):
         self.char_key = key
+        self.body_name = self.char.person.body
+        self.body_outfit = self.char.person.outfit
+        self.body_target = next(iter(self.body_targets()), None)
+        self.body_emotion = self.shown_value()
         slots = self.char.slots
         self.select_slot(slots[0].key if slots else None)
 
@@ -1512,6 +1702,7 @@ class Editor(Transient):
         self.slot_key = key
         emotion, self.blush = self.shown_value()
         self.pose = emotion.rpartition("_")[0]
+        self.body_emotion = self.shown_value()
         self.hover = None
         self.hover_outfit = None
         self.update_preview()
@@ -1550,6 +1741,7 @@ class Editor(Transient):
     def update_preview(self):
         values = {}
         for char in self.characters:
+            body_preview = self.body_preview_for(char)
             staged = self.staged.get(char.key)
             if staged:
                 key = self.slot_key if char.key == self.char_key and self.slot_key in staged else list(staged)[-1]
@@ -1559,17 +1751,34 @@ class Editor(Transient):
                     prev = self.beat.previous_slot(slot, char.tag, char.layer) if slot else None
                     value = prev.value if prev else char.live
                 if char.is_live(key) and char.has(value, key):
-                    values[char.person_name] = value + (
-                        self.outfit_staged.get(char.key, char.person.outfit),
-                    )
+                    outfit = self.outfit_staged.get(char.key, char.person.outfit)
+                    body = char.person.body
+                    if body_preview:
+                        body, outfit, _emotion = body_preview
+                    values[char.person_name] = value + (outfit, body)
             elif char.key in self.outfit_staged:
-                values[char.person_name] = char.live + (self.outfit_staged[char.key],)
+                values[char.person_name] = char.live + (
+                    self.outfit_staged[char.key],
+                    body_preview[0] if body_preview else char.person.body,
+                )
+            elif body_preview:
+                values[char.person_name] = body_preview[2] + (
+                    body_preview[1], body_preview[0]
+                )
         if self.hover and self.char and self.char.is_live(self.slot_key):
             values[self.char.person_name] = self.hover + (
                 self.outfit_staged.get(self.char.key, self.char.person.outfit),
+                self.body_preview_for(self.char)[0]
+                if self.body_preview_for(self.char)
+                else self.char.person.body,
             )
         if self.hover_outfit and self.char:
-            values[self.char.person_name] = self.shown_value() + (self.hover_outfit,)
+            values[self.char.person_name] = self.shown_value() + (
+                self.hover_outfit,
+                self.body_preview_for(self.char)[0]
+                if self.body_preview_for(self.char)
+                else self.char.person.body,
+            )
         set_preview(values)
 
     # Writing
@@ -1577,6 +1786,7 @@ class Editor(Transient):
     def cancel(self):
         self.staged = {}
         self.outfit_staged = {}
+        self.body_staged = {}
         self.background_choice = None
         self.audio_staged = {}
         self.message = ""
@@ -1592,6 +1802,7 @@ class Editor(Transient):
             self.background_choice,
             self.audio_staged,
             self.outfit_staged,
+            self.body_staged,
         )
 
     def diff(self):
@@ -1607,6 +1818,7 @@ class Editor(Transient):
             self.place,
             repr(self.staged),
             repr(self.outfit_staged),
+            repr(self.body_staged),
             self.background_choice,
             repr(self.audio_staged),
         )
@@ -1661,6 +1873,7 @@ class Editor(Transient):
     def finish(self):
         self.staged = {}
         self.outfit_staged = {}
+        self.body_staged = {}
         self.background_choice = None
         self.audio_staged = {}
         self.hover = None
