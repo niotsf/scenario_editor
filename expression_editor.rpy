@@ -219,6 +219,8 @@ style exed_button_text is exed_text:
 
 style exed_vscrollbar is default:
     xsize 8
+    yfill True
+    bar_vertical True
     base_bar "#2b303d"
     thumb "#59627a"
     unscrollable "hide"
@@ -306,7 +308,7 @@ screen expression_editor():
                     elif editor.mode == "body" and not char:
                         text "There are no characters on screen."
                     elif editor.mode == "body":
-                        use expression_editor_body(ee, editor, char)
+                        null
                     elif editor.mode == "movement" and not char:
                         text "There are no characters on screen."
                     elif editor.mode == "movement":
@@ -318,7 +320,9 @@ screen expression_editor():
 
                 # Fills the space, so the buttons below stay in place.
                 fixed:
-                    if editor.mode == "expressions" and char and editor.pose in poses:
+                    if editor.mode == "body" and char:
+                        use expression_editor_body(ee, editor, char)
+                    elif editor.mode == "expressions" and char and editor.pose in poses:
                         use expression_editor_grid(ee, editor, char, poses[editor.pose])
                     elif editor.mode == "outfits" and char:
                         use expression_editor_outfits_grid(ee, editor, char)
@@ -501,6 +505,7 @@ screen expression_editor_body(ee, editor, char):
 
     viewport:
         xfill True
+        yfill True
         mousewheel True
         draggable True
         scrollbars "vertical"
