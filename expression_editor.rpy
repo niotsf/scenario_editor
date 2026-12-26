@@ -69,7 +69,6 @@ init 100 python in expression_editor:
         return store.Fixed(
             store.Transform(
                 d,
-                crop=(0, 0, config.screen_width, config.screen_height),
                 zoom=DOCK_ZOOM,
                 xpos=0 if editor.side else PANEL_WIDTH,
                 ypos=0,
@@ -133,7 +132,10 @@ init 100 python in expression_editor:
 
     def background_thumbnail_image(name, size, pixels):
         image = renpy.get_registered_image(tuple(name.split()))
-        rv = store.Transform(image, xysize=(pixels, pixels))
+        if isinstance(image, renpy.display.im.Image):
+            rv = renpy.display.im.Scale(image, pixels, pixels)
+        else:
+            rv = store.Transform(image, xysize=(pixels, pixels))
         return store.Transform(rv, zoom=size / float(pixels))
 
     def slot_text(char, slot):
