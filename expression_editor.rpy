@@ -513,7 +513,8 @@ screen expression_editor_audio(ee, editor, channel):
             action Function(ee.do, "select_audio_slot", None)
             selected editor.audio_slot_key is None
 
-    text "Current: " + (editor.audio_value() if editor.audio_value() != ee.core.KEEP else "none")
+    text "Current: " + (editor.audio_value() if editor.audio_value() != ee.core.KEEP else "none"):
+        xmaximum ee.PANEL_WIDTH - 24
 
     hbox:
         spacing 4
@@ -534,9 +535,18 @@ screen expression_editor_audio_grid(ee, editor, channel):
         draggable False
         scrollbars "vertical"
         for label, expression in editor.audio_choices():
-            textbutton label:
+            button:
+                xsize ee.THUMB + 4
+                yminimum 54
+                padding (2, 2)
                 action Function(ee.do, "choose_audio", expression)
                 selected value == expression
+                text label:
+                    size 11
+                    xmaximum ee.THUMB
+                    text_align 0.5
+                    xalign 0.5
+                    yalign 0.5
 
 
 screen expression_editor_grid(ee, editor, char, emotions):

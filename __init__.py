@@ -430,20 +430,20 @@ class Beat(Transient):
     def audio_slots(self, channel):
         """The play statements for `channel` in this beat."""
         rv = []
-        for s in self.statements:
+        for s in [self.anchor] + self.statements:
             n = s.node(renpy.ast.UserStatement)
             if n is None:
                 continue
             words = n.line.split()
             if words[:2] != ["play", channel]:
                 continue
-            file = n.parsed.get("file") if isinstance(n.parsed, dict) else None
-            if file is None:
+            source = re.match(r"play\s+" + channel + r"\s+(.+?)\s*$", n.line)
+            if source is None:
                 continue
             text = s.logical[0][1]
             match = re.match(r"\s*play\s+" + channel + r"\s+", text)
             if match:
-                rv.append(AudioSlot(s, s.start, match.end(), channel, file))
+                rv.append(AudioSlot(s, s.start, match.end(), channel, source.group(1)))
         return rv
 
 
