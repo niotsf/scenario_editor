@@ -321,8 +321,6 @@ screen expression_editor():
                         use expression_editor_grid(ee, editor, char, poses[editor.pose])
                     elif editor.mode == "outfits" and char:
                         use expression_editor_outfits_grid(ee, editor, char)
-                    elif editor.mode == "body" and char:
-                        use expression_editor_body_grid(ee, editor, char)
                     elif editor.mode == "movement" and char:
                         use expression_editor_movement_grid(ee, editor, char)
                     elif editor.mode == "background":
@@ -502,7 +500,7 @@ screen expression_editor_body(ee, editor, char):
 
     viewport:
         xfill True
-        ymaximum 250
+        ymaximum 420
         mousewheel True
         draggable True
         scrollbars "vertical"
@@ -560,6 +558,20 @@ screen expression_editor_body(ee, editor, char):
                 text "Target person: " + (editor.body_target or "none")
             elif editor.body_operation == "exspirit":
                 text "Expression: " + (ee.core.value_text(editor.body_emotion) if editor.body_emotion else "none")
+
+            if editor.body_choices():
+                text ("Bodies" if editor.body_operation in ("body", "morph begin") else "Targets")
+                hbox:
+                    box_wrap True
+                    spacing 4
+                    box_wrap_spacing 4
+                    for i in editor.body_choices():
+                        textbutton i:
+                            if editor.body_operation in ("body", "morph begin"):
+                                action Function(ee.do, "choose_body_name", i)
+                            else:
+                                action Function(ee.do, "choose_body_target", i)
+                            selected editor.body_selected(i)
 
             hbox:
                 spacing 4
@@ -795,36 +807,6 @@ screen expression_editor_outfits_grid(ee, editor, char):
                         text_align 0.5
                         xalign 0.5
                         outlines [(1, "#000", 0, 0)]
-
-
-screen expression_editor_body_grid(ee, editor, char):
-    style_prefix "exed"
-
-    $ size = ee.ZOOM_THUMB if editor.zoomed else ee.THUMB
-
-    vpgrid:
-        cols (ee.ZOOM_COLUMNS if editor.zoomed else ee.COLUMNS)
-        spacing 4
-        mousewheel True
-        draggable False
-        scrollbars "vertical"
-        for i in editor.body_choices():
-            button:
-                padding (2, 2)
-                xysize (size + 4, size + 4)
-                if editor.body_operation in ("body", "morph begin"):
-                    action Function(ee.do, "choose_body_name", i)
-                else:
-                    action Function(ee.do, "choose_body_target", i)
-                selected editor.body_selected(i)
-                text i:
-                    size 12
-                    xsize size
-                    layout "tex"
-                    language "anywhere"
-                    text_align 0.5
-                    xalign 0.5
-                    yalign 0.5
 
 
 screen expression_editor_movement_grid(ee, editor, char):
