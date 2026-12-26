@@ -672,16 +672,16 @@ def available_backgrounds():
 
 
 def available_audio(channel):
-    """Audio aliases from the `music` or `sfx` directories."""
+    """[(label, script expression)] from the `music` or `sfx` directories."""
     folder = "music" if channel == "music" else "sfx"
-    names = set()
+    choices = {}
 
     for _dirname, filename in renpy.loader.listdirfiles():
         parts = filename.replace("\\", "/").split("/")
         if len(parts) > 1 and parts[-2] == folder:
             stem = parts[-1].rpartition(".")[0]
             if stem:
-                names.add(stem)
+                choices[stem] = repr(filename.replace("\\", "/"))
 
     # Aliases can have a different name from the file, such as bgm_mirage.
     namespace = getattr(renpy.store, "audio", None)
@@ -696,10 +696,10 @@ def available_audio(channel):
                     continue
                 parts = path.replace("\\", "/").split("/")
                 if len(parts) > 1 and parts[-2] == folder:
-                    names.add(name)
+                    choices[name] = name
                     break
 
-    return sorted(names, key=renpy.store.natural_sort_key)
+    return sorted(choices.items(), key=lambda i: renpy.store.natural_sort_key(i[0]))
 
 
 # Turning choices into text ###################################################
@@ -1320,8 +1320,8 @@ class Editor(Transient):
     def audio_choices(self):
         rv = available_audio(self.mode)
         current = self.audio_original()
-        if current != KEEP and current not in rv:
-            rv.append(current)
+        if current != KEEP and current not in [i[1] for i in rv]:
+            rv.append((current, current))
         return rv
 
     # Choosing

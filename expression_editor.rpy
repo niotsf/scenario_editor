@@ -531,10 +531,10 @@ screen expression_editor_audio_grid(ee, editor, channel):
         mousewheel True
         draggable False
         scrollbars "vertical"
-        for i in editor.audio_choices():
-            textbutton i:
-                action Function(ee.do, "choose_audio", i)
-                selected value == i
+        for label, expression in editor.audio_choices():
+            textbutton label:
+                action Function(ee.do, "choose_audio", expression)
+                selected value == expression
 
 
 screen expression_editor_grid(ee, editor, char, emotions):
