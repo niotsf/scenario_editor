@@ -506,14 +506,17 @@ screen expression_editor_body(ee, editor, char):
         box_wrap True
         spacing 4
         box_wrap_spacing 4
-        for operation in ("body", "morph", "possess", "swap", "clone", "exspirit"):
+        for operation in (
+            "body", "morph begin", "morph do", "morph end",
+            "possess", "swap", "clone", "exspirit"
+        ):
             textbutton operation.capitalize():
                 action Function(ee.do, "choose_body_operation", operation)
                 selected editor.body_operation == operation
 
     text "Current body: " + char.person.body
 
-    if editor.body_operation in ("body", "morph"):
+    if editor.body_operation in ("body", "morph begin"):
         text "Target body: " + (editor.body_name or "none")
         hbox:
             box_wrap True
@@ -531,9 +534,9 @@ screen expression_editor_body(ee, editor, char):
                 textbutton i:
                     action Function(ee.do, "choose_body_emotion", i)
                     selected editor.body_emotion and editor.body_emotion[0] == i
-    elif editor.body_operation != "exspirit":
+    elif editor.body_operation not in ("exspirit", "morph do", "morph end"):
         text "Target person: " + (editor.body_target or "none")
-    else:
+    elif editor.body_operation == "exspirit":
         text "Expression: " + (ee.core.value_text(editor.body_emotion) if editor.body_emotion else "none")
 
     hbox:
@@ -543,7 +546,11 @@ screen expression_editor_body(ee, editor, char):
             sensitive (
                 editor.body_emotion is not None
                 and (
-                    (editor.body_operation in ("body", "morph") and editor.body_outfit is not None)
+                    (
+                        editor.body_operation in ("body", "morph begin")
+                        and editor.body_outfit is not None
+                    )
+                    or editor.body_operation in ("morph do", "morph end")
                     or editor.body_operation == "exspirit"
                     or editor.body_target is not None
                 )
@@ -728,7 +735,7 @@ screen expression_editor_body_grid(ee, editor, char):
             button:
                 padding (2, 2)
                 xysize (size + 4, size + 4)
-                if editor.body_operation in ("body", "morph"):
+                if editor.body_operation in ("body", "morph begin"):
                     action Function(ee.do, "choose_body_name", i)
                 else:
                     action Function(ee.do, "choose_body_target", i)

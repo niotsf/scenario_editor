@@ -349,6 +349,23 @@ class Beat(Transient):
                 rv = OutfitSlot(s, s.start, 0, person, args[1].strip())
         return rv
 
+    def body_slot(self, operation, person):
+        """The body command in this beat that `operation` should replace."""
+        candidates = [self.anchor] + self.statements
+        for s in reversed(candidates):
+            name, args = s.command
+            if operation.startswith("morph ") and name == "morph":
+                action = operation.rpartition(" ")[2]
+                if args[0] == action and args[2] == person:
+                    return s
+                if operation == "morph begin" and s.changes_body(person):
+                    return s
+            if operation.startswith("morph ") or name is None:
+                continue
+            if s.changes_body(person):
+                return s
+        return None
+
     def previous_slot(self, slot, tag, layer):
         """The slot that decided the expression just before `slot`, or None if the character was not there."""
         script = self.script
@@ -856,6 +873,15 @@ def replace_outfit(text, slot, value):
     return text[:start] + value + text[start + len(slot.value) :]
 
 
+def replace_body_command(text, commands):
+    """Replaces one body-command line by one or more command lines."""
+    match = re.match(r"^(\ufeff?\s*)", text)
+    indent = match.group(1)
+    content = text.rstrip("\r\n")
+    eol = text[len(content) :]
+    return [indent + command + eol for command in commands]
+
+
 def build_edits(beat, characters, staged, transition="exchange",
                 background_choice=None, audio_staged=None, outfit_staged=None,
                 body_staged=None):
@@ -877,8 +903,34 @@ def build_edits(beat, characters, staged, transition="exchange",
         prev = beat.previous_slot(slot, char.tag, char.layer)
         return chosen(char, prev) if prev else None
 
-    for command, _preview in (body_staged or {}).values():
-        body_added.extend(command if isinstance(command, (list, tuple)) else [command])
+    body_order = {
+        "body": 0,
+        "morph begin": 1,
+        "morph do": 2,
+        "morph end": 3,
+        "possess": 4,
+        "swap": 5,
+        "clone": 6,
+        "exspirit": 7,
+    }
+    body_items = sorted(
+        (body_staged or {}).items(),
+        key=lambda i: (body_order.get(i[0][0], 99), repr(i[0]))
+    )
+    for key, (command, _preview) in body_items:
+        operation = key[0]
+        char = next((i for i in characters if i.key in key), None)
+        if char is None:
+            continue
+        commands = command if isinstance(command, (list, tuple)) else [command]
+        slot = beat.body_slot(operation, char.person_name)
+        if slot:
+            s = slot.statement
+            _s, lines = edits.setdefault(s.start, (s, list(s.lines)))
+            i = slot.line - s.start
+            lines[i : i + 1] = replace_body_command(lines[i], commands)
+        else:
+            body_added.extend(commands)
 
     for char in characters:
         for key, value in sorted(staged.get(char.key, {}).items(), key=lambda i: i[0] or (0, 0), reverse=True):
@@ -1511,14 +1563,14 @@ class Editor(Transient):
         )
 
     def body_choices(self):
-        if self.body_operation in ("body", "morph"):
+        if self.body_operation in ("body", "morph begin"):
             return self.body_bodies()
-        if self.body_operation == "exspirit":
+        if self.body_operation in ("exspirit", "morph do", "morph end"):
             return []
         return self.body_targets()
 
     def body_selected(self, value):
-        if self.body_operation in ("body", "morph"):
+        if self.body_operation in ("body", "morph begin"):
             return value == self.body_name
         return value == self.body_target
 
@@ -1526,6 +1578,16 @@ class Editor(Transient):
         return any(char.key in key for key in self.body_staged)
 
     def body_preview_for(self, char):
+        begin = next(
+            (
+                preview
+                for key, (_command, preview) in self.body_staged.items()
+                if key[0] == "morph begin" and char.key in preview
+            ),
+            None,
+        )
+        if begin:
+            return begin
         for _key, (_command, preview) in self.body_staged.items():
             if char.key in preview:
                 return preview[char.key]
@@ -1619,36 +1681,52 @@ class Editor(Transient):
         preview = {}
 
         keys = [key for key in self.body_staged if char.key in key]
+        if operation.startswith("morph "):
+            if operation == "morph begin":
+                keys = [key for key in keys if key[0] not in ("morph do", "morph end")]
+            else:
+                keys = [key for key in keys if key[0] == operation]
         for key in keys:
             del self.body_staged[key]
 
-        if operation in ("body", "morph"):
+        if operation in ("body", "morph begin"):
             if operation == "body":
                 command = "body {} {} {}".format(
                     char.person_name, self.body_name, self.body_outfit
                 )
             else:
-                command = [
-                    "morph begin magic {} {} {} {}".format(
-                        char.person_name, self.body_name, self.body_outfit, emotion
-                    ),
-                    "morph do {}".format(char.person_name),
-                    "morph end {}".format(char.person_name),
-                ]
+                command = "morph begin magic {} {} {} {}".format(
+                    char.person_name, self.body_name, self.body_outfit, emotion
+                )
             preview[char.key] = (self.body_name, self.body_outfit, self.body_emotion)
-            key = ("body", char.key)
+            key = ("morph begin" if operation == "morph begin" else "body", char.key)
+        elif operation == "morph do":
+            command = "morph do {}".format(char.person_name)
+            preview[char.key] = (
+                char.person.body, char.person.outfit, self.body_emotion
+            )
+            key = ("morph do", char.key)
+        elif operation == "morph end":
+            command = "morph end {}".format(char.person_name)
+            preview[char.key] = (
+                char.person.body, char.person.outfit, self.body_emotion
+            )
+            key = ("morph end", char.key)
         elif operation == "possess":
             target = getattr(renpy.store, self.body_target)
-            command = "possess {} {} {}".format(
-                char.person_name, self.body_target, emotion
-            )
+            command = [
+                "exspirit {} {}".format(char.person_name, emotion),
+                "possess {} {} {}".format(
+                    char.person_name, self.body_target, emotion
+                ),
+            ]
             preview[char.key] = (target.body, target.outfit, self.body_emotion)
-            key = ("body", char.key)
+            key = ("possess", char.key)
         elif operation == "clone":
             target = getattr(renpy.store, self.body_target)
             command = "clone {} {}".format(char.person_name, self.body_target)
             preview[char.key] = (target.body, target.outfit, self.body_emotion)
-            key = ("body", char.key)
+            key = ("clone", char.key)
         elif operation == "swap":
             target = getattr(renpy.store, self.body_target)
             current = value_text(self.body_emotion)
@@ -1662,6 +1740,7 @@ class Editor(Transient):
                 (i for i in self.characters if i.person_name == self.body_target),
                 None,
             )
+            target_key = target_char.key if target_char else self.body_target
             if target_char:
                 keys = [key for key in self.body_staged if target_char.key in key]
                 for key in keys:
@@ -1673,7 +1752,7 @@ class Editor(Transient):
         else:
             command = "exspirit {} {}".format(char.person_name, emotion)
             preview[char.key] = (char.person.body, char.person.outfit, self.body_emotion)
-            key = ("body", char.key)
+            key = ("exspirit", char.key)
 
         self.body_staged[key] = command, preview
         self.message = ""
