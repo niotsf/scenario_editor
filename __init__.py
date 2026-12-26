@@ -677,14 +677,20 @@ def available_audio(channel):
     choices = {}
 
     for _dirname, filename in renpy.loader.listdirfiles():
-        parts = filename.replace("\\", "/").split("/")
-        if len(parts) > 1 and parts[-2] == folder:
-            stem = parts[-1].rpartition(".")[0]
-            if stem:
-                choices[stem] = repr(filename.replace("\\", "/"))
+        normalized = filename.replace("\\", "/")
+        parts = normalized.split("/")
+        if folder not in parts:
+            continue
+
+        folder_index = parts.index(folder)
+        relative = "/".join(parts[folder_index + 1 :])
+        stem = relative.rpartition(".")[0]
+        if stem:
+            choices[stem] = repr(normalized)
 
     # Aliases can have a different name from the file, such as bgm_mirage.
     namespace = getattr(renpy.store, "audio", None)
+    audio_aliases = set()
     if namespace is not None:
         for name, value in vars(namespace).items():
             if name.startswith("_"):
@@ -695,9 +701,48 @@ def available_audio(channel):
                 if not isinstance(path, str):
                     continue
                 parts = path.replace("\\", "/").split("/")
-                if len(parts) > 1 and parts[-2] == folder:
+                if folder in parts:
                     choices[name] = name
+                    audio_aliases.add(name)
                     break
+
+    # Some base-game music aliases are declared in timestamps.yml rather than
+    # in the audio namespace exposed to the editor.
+    if channel == "music":
+        try:
+            with renpy.loader.load("music/timestamps.yml") as f:
+                timestamp_data = f.read().decode("utf-8")
+        except (OSError, IOError, UnicodeError):
+            timestamp_data = ""
+
+        timestamp = {}
+        alias = None
+        for line in timestamp_data.splitlines():
+            if line and not line[0].isspace() and line.rstrip().endswith(":"):
+                alias = line.rstrip()[:-1].strip()
+                timestamp[alias] = {}
+            elif alias and ":" in line:
+                key, value = line.strip().split(":", 1)
+                timestamp[alias][key.strip()] = value.strip().strip("\"'")
+
+        files = {repr(i.replace("\\", "/")) for _d, i in renpy.loader.listdirfiles()}
+        for name, data in timestamp.items():
+            filename = data.get("filename")
+            category = data.get("category")
+            if not filename:
+                continue
+
+            if category == "single":
+                path = "music/loopable-single/" + filename
+                if repr(path) in files:
+                    choices[name] = name if name in audio_aliases else repr(path)
+            elif category == "double":
+                paths = [
+                    "music/loopable-double/once/" + filename,
+                    "music/loopable-double/loop/" + filename,
+                ]
+                if all(repr(i) in files for i in paths):
+                    choices[name] = name if name in audio_aliases else repr(paths)
 
     return sorted(choices.items(), key=lambda i: renpy.store.natural_sort_key(i[0]))
 
