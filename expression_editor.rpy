@@ -493,71 +493,86 @@ screen expression_editor_outfits(ee, editor, char):
 screen expression_editor_body(ee, editor, char):
     style_prefix "exed"
 
-    hbox:
-        box_wrap True
-        spacing 4
-        box_wrap_spacing 4
-        for i in editor.characters:
-            textbutton "[i.label!q]" + ("*" if editor.body_staged_for(i) else ""):
-                action Function(ee.do, "select", i.key)
-                selected i is char
+    viewport:
+        xfill True
+        ymaximum 250
+        mousewheel True
+        draggable True
+        scrollbars "vertical"
 
-    hbox:
-        box_wrap True
-        spacing 4
-        box_wrap_spacing 4
-        for operation in (
-            "body", "morph begin", "morph do", "morph end",
-            "possess", "swap", "clone", "exspirit"
-        ):
-            textbutton operation.capitalize():
-                action Function(ee.do, "choose_body_operation", operation)
-                selected editor.body_operation == operation
+        vbox:
+            spacing 8
 
-    text "Current body: " + char.person.body
+            text "Characters"
+            hbox:
+                box_wrap True
+                spacing 4
+                box_wrap_spacing 4
+                for i in editor.characters:
+                    textbutton "[i.label!q]" + ("*" if editor.body_staged_for(i) else ""):
+                        action Function(ee.do, "select", i.key)
+                        selected i is char
 
-    if editor.body_operation in ("body", "morph begin"):
-        text "Target body: " + (editor.body_name or "none")
-        hbox:
-            box_wrap True
-            spacing 4
-            box_wrap_spacing 4
-            for i in editor.body_outfits():
-                textbutton i:
-                    action Function(ee.do, "choose_body_outfit", i)
-                    selected editor.body_outfit == i
-        hbox:
-            box_wrap True
-            spacing 4
-            box_wrap_spacing 4
-            for i in editor.body_emotions():
-                textbutton i:
-                    action Function(ee.do, "choose_body_emotion", i)
-                    selected editor.body_emotion and editor.body_emotion[0] == i
-    elif editor.body_operation not in ("exspirit", "morph do", "morph end"):
-        text "Target person: " + (editor.body_target or "none")
-    elif editor.body_operation == "exspirit":
-        text "Expression: " + (ee.core.value_text(editor.body_emotion) if editor.body_emotion else "none")
+            text "Operation"
+            hbox:
+                box_wrap True
+                spacing 4
+                box_wrap_spacing 4
+                for operation in (
+                    "body", "morph begin", "morph do", "morph end",
+                    "possess", "swap", "clone", "exspirit"
+                ):
+                    textbutton operation.capitalize():
+                        action Function(ee.do, "choose_body_operation", operation)
+                        selected editor.body_operation == operation
 
-    hbox:
-        spacing 4
-        textbutton "Apply":
-            action Function(ee.do, "stage_body")
-            sensitive (
-                editor.body_emotion is not None
-                and (
-                    (
-                        editor.body_operation in ("body", "morph begin")
-                        and editor.body_outfit is not None
+            text "Current body: " + char.person.body
+
+            if editor.body_operation in ("body", "morph begin"):
+                text "Target body: " + (editor.body_name or "none")
+                text "Outfits"
+                hbox:
+                    box_wrap True
+                    spacing 4
+                    box_wrap_spacing 4
+                    for i in editor.body_outfits():
+                        textbutton i:
+                            action Function(ee.do, "choose_body_outfit", i)
+                            selected editor.body_outfit == i
+
+                text "Expressions"
+                hbox:
+                    box_wrap True
+                    spacing 4
+                    box_wrap_spacing 4
+                    for i in editor.body_emotions():
+                        textbutton i:
+                            action Function(ee.do, "choose_body_emotion", i)
+                            selected editor.body_emotion and editor.body_emotion[0] == i
+            elif editor.body_operation not in ("exspirit", "morph do", "morph end"):
+                text "Target person: " + (editor.body_target or "none")
+            elif editor.body_operation == "exspirit":
+                text "Expression: " + (ee.core.value_text(editor.body_emotion) if editor.body_emotion else "none")
+
+            hbox:
+                spacing 4
+                textbutton "Apply":
+                    action Function(ee.do, "stage_body")
+                    sensitive (
+                        editor.body_emotion is not None
+                        and (
+                            (
+                                editor.body_operation in ("body", "morph begin")
+                                and editor.body_outfit is not None
+                            )
+                            or editor.body_operation in ("morph do", "morph end")
+                            or editor.body_operation == "exspirit"
+                            or editor.body_target is not None
+                        )
                     )
-                    or editor.body_operation in ("morph do", "morph end")
-                    or editor.body_operation == "exspirit"
-                    or editor.body_target is not None
-                )
-            )
-        textbutton "No change":
-            action Function(ee.do, "clear_body")
-            sensitive editor.body_staged_for(char)
+                textbutton "No change":
+                    action Function(ee.do, "clear_body")
+                    sensitive editor.body_staged_for(char)
 
 
 screen expression_editor_background(ee, editor):
