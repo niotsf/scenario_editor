@@ -285,6 +285,7 @@ screen expression_editor():
                         box_wrap True
                         spacing 4
                         textbutton "Expressions" action Function(ee.do, "select_mode", "expressions") selected editor.mode == "expressions"
+                        textbutton "Outfits" action Function(ee.do, "select_mode", "outfits") selected editor.mode == "outfits"
                         textbutton "Background" action Function(ee.do, "select_mode", "background") selected editor.mode == "background"
                         textbutton "Sound" action Function(ee.do, "select_mode", "sound") selected editor.mode == "sound"
                         textbutton "Music" action Function(ee.do, "select_mode", "music") selected editor.mode == "music"
@@ -295,6 +296,10 @@ screen expression_editor():
                         text "There are no characters on screen."
                     elif editor.mode == "expressions":
                         use expression_editor_character(ee, editor, char, poses)
+                    elif editor.mode == "outfits" and not char:
+                        text "There are no characters on screen."
+                    elif editor.mode == "outfits":
+                        use expression_editor_outfits(ee, editor, char)
                     elif editor.mode == "background":
                         use expression_editor_background(ee, editor)
                     else:
@@ -304,6 +309,8 @@ screen expression_editor():
                 fixed:
                     if editor.mode == "expressions" and char and editor.pose in poses:
                         use expression_editor_grid(ee, editor, char, poses[editor.pose])
+                    elif editor.mode == "outfits" and char:
+                        use expression_editor_outfits_grid(ee, editor, char)
                     elif editor.mode == "background":
                         use expression_editor_background_grid(ee, editor)
                     elif editor.mode in ("sound", "music"):
@@ -455,6 +462,27 @@ screen expression_editor_character(ee, editor, char, poses):
         text "The running animation will still change this expression by itself." color "#ffd479"
 
 
+screen expression_editor_outfits(ee, editor, char):
+    style_prefix "exed"
+
+    hbox:
+        box_wrap True
+        spacing 4
+        box_wrap_spacing 4
+        for i in editor.characters:
+            textbutton "[i.label!q]" + ("*" if i.key in editor.outfit_staged else ""):
+                action Function(ee.do, "select", i.key)
+                selected i is char
+
+    hbox:
+        spacing 4
+        textbutton "No change":
+            action Function(ee.do, "choose_outfit", editor.outfit_original(char))
+            selected editor.outfit_value(char) == editor.outfit_original(char)
+
+    text "Current: " + editor.outfit_value(char)
+
+
 screen expression_editor_background(ee, editor):
     style_prefix "exed"
 
@@ -560,7 +588,7 @@ screen expression_editor_grid(ee, editor, char, emotions):
     style_prefix "exed"
 
     $ shown = editor.shown_value()
-    $ look = char.look(editor.slot_key)
+    $ look = editor.look(char)
     $ size = ee.ZOOM_THUMB if editor.zoomed else ee.THUMB
 
     vpgrid:
@@ -579,3 +607,37 @@ screen expression_editor_grid(ee, editor, char, emotions):
                 selected shown[0] == i
                 add ee.thumbnail(look, i, editor.blush, size)
                 text i.rpartition("_")[2] size (16 if editor.zoomed else 12) align (1.0, 1.0) outlines [(2, "#000", 0, 0)]
+
+
+screen expression_editor_outfits_grid(ee, editor, char):
+    style_prefix "exed"
+
+    $ shown = editor.shown_value()
+    $ look = editor.look(char)
+    $ size = ee.ZOOM_THUMB if editor.zoomed else ee.THUMB
+
+    vpgrid:
+        cols (ee.ZOOM_COLUMNS if editor.zoomed else ee.COLUMNS)
+        spacing 4
+        mousewheel True
+        draggable False
+        scrollbars "vertical"
+        for i in editor.outfits(char):
+            $ outfit_look = ee.core.Look(look.body, i)
+            $ outfit_look.accessories = set(look.accessories)
+            button:
+                padding (2, 2)
+                xysize (size + 4, size + 70)
+                action Function(ee.do, "choose_outfit", i)
+                hovered Function(editor.set_outfit_hover, i, _update_screens=False)
+                unhovered Function(editor.set_outfit_hover, None, _update_screens=False)
+                selected editor.outfit_value(char) == i
+                vbox:
+                    spacing 2
+                    add ee.thumbnail(outfit_look, shown[0], shown[1], size)
+                    text i:
+                        size 10
+                        xmaximum size + 4
+                        text_align 0.5
+                        xalign 0.5
+                        outlines [(1, "#000", 0, 0)]

@@ -43,6 +43,12 @@ BODY_COMMANDS = {
     "exspirit": (0,),
 }
 
+OUTFIT_COMMANDS = {
+    "outfit": (0,),
+}
+
+ALL_COMMANDS = dict(BODY_COMMANDS, **OUTFIT_COMMANDS)
+
 
 class EditError(Exception):
     """Something that prevents an edit, phrased for the user."""
@@ -155,13 +161,13 @@ class Statement(Transient):
     def command(self):
         """(name, arguments) of a Student Transfer statement such as `body` or `swap`."""
         n = self.node(renpy.ast.UserStatement)
-        if n is None or n.line.split()[:1] == [] or n.line.split()[0] not in BODY_COMMANDS:
+        if n is None or n.line.split()[:1] == [] or n.line.split()[0] not in ALL_COMMANDS:
             return None, None
         return n.line.split()[0], n.parsed[1]
 
     def changes_body(self, person):
         name, args = self.command
-        if name is None:
+        if name not in BODY_COMMANDS:
             return False
         if name == "morph" and args[2] is None:
             return args[0] in ("end", "finish")
@@ -334,6 +340,15 @@ class Beat(Transient):
             rv.extend(slots_of(s, tag, layer))
         return rv
 
+    def outfit_slot(self, person):
+        """The last outfit command for `person` in this beat."""
+        rv = None
+        for s in self.statements:
+            name, args = s.command
+            if name == "outfit" and args[0] == person:
+                rv = OutfitSlot(s, s.start, 0, person, args[1].strip())
+        return rv
+
     def previous_slot(self, slot, tag, layer):
         """The slot that decided the expression just before `slot`, or None if the character was not there."""
         script = self.script
@@ -454,6 +469,18 @@ class Look(Transient):
         self.body = body
         self.outfit = outfit
         self.accessories = set()
+
+
+class OutfitSlot(Transient):
+    """One outfit command in the script."""
+
+    def __init__(self, statement, line, col, person, value):
+        self.statement = statement
+        self.line = line
+        self.col = col
+        self.key = (line, col)
+        self.person = person
+        self.value = value
 
 
 def command_slot(statement, person, emotion):
@@ -594,6 +621,24 @@ class Character(Transient):
             rv = {k: [i for i in v if i in live.get(k, ())] for k, v in rv.items()}
             rv = {k: v for k, v in rv.items() if v}
         return rv
+
+    def outfits(self, key, emotion):
+        """Outfits that support the current expression."""
+        look = self.look(key)
+        if look is None:
+            return []
+
+        body = renpy.store.bodies[look.body.replace("Ghost", "")]
+        pose_name = emotion.rpartition("_")[0]
+        pose = body.poses.get(pose_name)
+        if pose is None:
+            return []
+
+        face = emotion.rpartition("_")[2]
+        return sorted(
+            outfit for outfit in pose.outfits
+            if pose.select_face_img(face, False, outfit, look.accessories)
+        )
 
     def replaced(self, slot):
         """True if something after the body change gives a new expression."""
@@ -801,8 +846,18 @@ def replace_audio(text, slot, value):
     return text[:start] + value + text[start + len(slot.value) :]
 
 
+def replace_outfit(text, slot, value):
+    match = re.match(r"^(\ufeff?\s*outfit\s+" + re.escape(slot.person) + r"\s+)", text)
+    if not match:
+        raise EditError("Could not understand line {}.".format(slot.line))
+    start = match.end()
+    if not text.startswith(slot.value, start):
+        raise EditError("Could not understand line {}.".format(slot.line))
+    return text[:start] + value + text[start + len(slot.value) :]
+
+
 def build_edits(beat, characters, staged, transition="exchange",
-                background_choice=None, audio_staged=None):
+                background_choice=None, audio_staged=None, outfit_staged=None):
     """Turns {character key: {slot key or None: value}} into [(start, end, new lines)].
 
     `None` as slot key stands for a new `show` statement."""
@@ -850,6 +905,19 @@ def build_edits(beat, characters, staged, transition="exchange",
             _s, lines = edits.setdefault(s.start, (s, list(s.lines)))
             i = slot.line - s.start
             lines[i] = (replace_show if slot.kind == "show" else replace_atl)(lines[i], slot, value)
+
+    for char in characters:
+        value = (outfit_staged or {}).get(char.key)
+        if value is None:
+            continue
+        slot = beat.outfit_slot(char.person_name)
+        if slot:
+            s = slot.statement
+            _s, lines = edits.setdefault(s.start, (s, list(s.lines)))
+            i = slot.line - s.start
+            lines[i] = replace_outfit(lines[i], slot, value)
+        else:
+            added.insert(0, "outfit {} {}".format(char.person_name, value))
 
     if background_choice is not None:
         slot = beat.background_slot()
@@ -1127,8 +1195,8 @@ def statement_head(nodes, line):
 
 # Live preview ################################################################
 
-# person name -> (emotion, blush). Only changes what is drawn: the transforms
-# around the sprite, and so all animations, are left running.
+# person name -> (emotion, blush, outfit). Only changes what is drawn: the
+# transforms around the sprite, and so all animations, are left running.
 preview = {}
 
 # The sprites that have been drawn, by id. The game has a sprite for every
@@ -1148,12 +1216,13 @@ def install_preview():
         if value is None:
             return original(self, fatal)
 
-        saved = self.emotion, self.blushing
-        self.emotion, self.blushing = value
+        person = getattr(renpy.store, self.person_name)
+        saved = self.emotion, self.blushing, person.outfit
+        self.emotion, self.blushing, person.outfit = value
         try:
             return original(self, fatal)
         finally:
-            self.emotion, self.blushing = saved
+            self.emotion, self.blushing, person.outfit = saved
 
     CharacterSprite._expression_editor_original = original
     CharacterSprite._get_objects_and_images = _get_objects_and_images
@@ -1241,11 +1310,13 @@ class Editor(Transient):
         self.beat = None
         self.characters = []
         self.staged = {}
+        self.outfit_staged = {}
         self.mode = "expressions"
         self.background_choice = None
         self.audio_staged = {}
         self.audio_slot_key = None
         self.hover = None
+        self.hover_outfit = None
         self.char_key = None
         self.slot_key = None
         self.pose = None
@@ -1335,7 +1406,7 @@ class Editor(Transient):
         return prev.value if prev else self.char.live
 
     def has_staged(self):
-        return bool(self.staged or self.background_choice is not None or self.audio_staged)
+        return bool(self.staged or self.outfit_staged or self.background_choice is not None or self.audio_staged)
 
     def background_original(self):
         slot = self.beat.background_slot()
@@ -1376,10 +1447,33 @@ class Editor(Transient):
             for i in range(0, len(choices), columns)
         ]
 
+    def outfit_original(self, char=None):
+        char = char or self.char
+        return char.person.outfit
+
+    def outfit_value(self, char=None):
+        char = char or self.char
+        return self.outfit_staged.get(char.key, self.outfit_original(char))
+
+    def outfits(self, char=None):
+        char = char or self.char
+        return char.outfits(self.slot_key, self.shown_value()[0])
+
+    def look(self, char=None):
+        char = char or self.char
+        base = char.look(self.slot_key)
+        if base is None:
+            return None
+        rv = Look(base.body, self.outfit_value(char))
+        rv.accessories = set(base.accessories)
+        return rv
+
     # Choosing
 
     def select_mode(self, mode):
         self.mode = mode
+        self.hover = None
+        self.hover_outfit = None
         if mode in ("sound", "music"):
             slots = self.audio_slots(mode)
             self.audio_slot_key = slots[0].key if slots else None
@@ -1399,6 +1493,16 @@ class Editor(Transient):
             self.audio_staged[key] = value
         self.message = ""
 
+    def choose_outfit(self, value):
+        char = self.char
+        if value == self.outfit_original(char):
+            self.outfit_staged.pop(char.key, None)
+        else:
+            self.outfit_staged[char.key] = value
+        self.message = ""
+        self.hover_outfit = None
+        self.update_preview()
+
     def select(self, key):
         self.char_key = key
         slots = self.char.slots
@@ -1409,6 +1513,7 @@ class Editor(Transient):
         emotion, self.blush = self.shown_value()
         self.pose = emotion.rpartition("_")[0]
         self.hover = None
+        self.hover_outfit = None
         self.update_preview()
 
     def choose(self, value):
@@ -1425,6 +1530,7 @@ class Editor(Transient):
 
         self.message = ""
         self.hover = None
+        self.hover_outfit = None
         self.update_preview()
 
     def toggle_blush(self):
@@ -1435,6 +1541,10 @@ class Editor(Transient):
 
     def set_hover(self, value):
         self.hover = value
+        self.update_preview()
+
+    def set_outfit_hover(self, value):
+        self.hover_outfit = value
         self.update_preview()
 
     def update_preview(self):
@@ -1449,18 +1559,28 @@ class Editor(Transient):
                     prev = self.beat.previous_slot(slot, char.tag, char.layer) if slot else None
                     value = prev.value if prev else char.live
                 if char.is_live(key) and char.has(value, key):
-                    values[char.person_name] = value
+                    values[char.person_name] = value + (
+                        self.outfit_staged.get(char.key, char.person.outfit),
+                    )
+            elif char.key in self.outfit_staged:
+                values[char.person_name] = char.live + (self.outfit_staged[char.key],)
         if self.hover and self.char and self.char.is_live(self.slot_key):
-            values[self.char.person_name] = self.hover
+            values[self.char.person_name] = self.hover + (
+                self.outfit_staged.get(self.char.key, self.char.person.outfit),
+            )
+        if self.hover_outfit and self.char:
+            values[self.char.person_name] = self.shown_value() + (self.hover_outfit,)
         set_preview(values)
 
     # Writing
 
     def cancel(self):
         self.staged = {}
+        self.outfit_staged = {}
         self.background_choice = None
         self.audio_staged = {}
         self.message = ""
+        self.hover_outfit = None
         self.update_preview()
 
     def edits(self):
@@ -1471,6 +1591,7 @@ class Editor(Transient):
             self.transition,
             self.background_choice,
             self.audio_staged,
+            self.outfit_staged,
         )
 
     def diff(self):
@@ -1482,7 +1603,13 @@ class Editor(Transient):
 
     def script_view(self, height, row_height, context):
         """(rows, adjustment, error) for showing the script in a viewport."""
-        key = self.place, repr(self.staged), self.background_choice, repr(self.audio_staged)
+        key = (
+            self.place,
+            repr(self.staged),
+            repr(self.outfit_staged),
+            self.background_choice,
+            repr(self.audio_staged),
+        )
         if self.view is None or self.view[0] != key:
             error = ""
             try:
@@ -1533,9 +1660,11 @@ class Editor(Transient):
 
     def finish(self):
         self.staged = {}
+        self.outfit_staged = {}
         self.background_choice = None
         self.audio_staged = {}
         self.hover = None
+        self.hover_outfit = None
         self.place = None
         set_preview({})
 
