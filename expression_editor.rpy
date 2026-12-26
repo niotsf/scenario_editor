@@ -123,6 +123,19 @@ init 100 python in expression_editor:
             rv = im.Flip(rv, horizontal=True)
         return store.Transform(rv, zoom=size / float(pixels))
 
+    def background_thumbnail(name, size):
+        cache = core.Thumbnail.cache
+        pixels = max(1, int(round(size * renpy.get_physical_size()[0] / float(config.screen_width))))
+        key = "background", name, size, pixels
+        if key not in cache:
+            cache[key] = core.Thumbnail(size, renpy.partial(background_thumbnail_image, name, size, pixels))
+        return cache[key]
+
+    def background_thumbnail_image(name, size, pixels):
+        image = renpy.get_registered_image(tuple(name.split()))
+        rv = store.Transform(image, xysize=(pixels, pixels))
+        return store.Transform(rv, zoom=size / float(pixels))
+
     def slot_text(char, slot):
         value = editor.value(char, slot.key)
         return "no change" if value == core.KEEP else core.value_text(value)
@@ -456,6 +469,7 @@ screen expression_editor_background_grid(ee, editor):
     style_prefix "exed"
 
     $ value = editor.background_value()
+    $ size = ee.THUMB
 
     vpgrid:
         cols ee.COLUMNS
@@ -464,9 +478,13 @@ screen expression_editor_background_grid(ee, editor):
         draggable False
         scrollbars "vertical"
         for i in editor.backgrounds():
-            textbutton i:
+            button:
+                padding (2, 2)
+                xysize (size + 4, size + 4)
                 action Function(ee.do, "choose_background", i)
                 selected value == i
+                add ee.background_thumbnail(i, size)
+                text i.rpartition(" ")[2] size 12 align (1.0, 1.0) outlines [(2, "#000", 0, 0)]
 
 
 screen expression_editor_audio(ee, editor, channel):

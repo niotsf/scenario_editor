@@ -672,16 +672,34 @@ def available_backgrounds():
 
 
 def available_audio(channel):
-    """Audio aliases suitable for `channel`."""
-    namespace = getattr(renpy.store, "audio", None)
-    names = sorted(
-        (i for i in vars(namespace) if not i.startswith("_")),
-        key=renpy.store.natural_sort_key,
-    ) if namespace is not None else []
+    """Audio aliases from the `music` or `sfx` directories."""
+    folder = "music" if channel == "music" else "sfx"
+    names = set()
 
-    prefix = ("bgm_", "music_") if channel == "music" else ("sfx_", "sound_")
-    matches = [i for i in names if i.startswith(prefix)]
-    return matches or names
+    for _dirname, filename in renpy.loader.listdirfiles():
+        parts = filename.replace("\\", "/").split("/")
+        if len(parts) > 1 and parts[-2] == folder:
+            stem = parts[-1].rpartition(".")[0]
+            if stem:
+                names.add(stem)
+
+    # Aliases can have a different name from the file, such as bgm_mirage.
+    namespace = getattr(renpy.store, "audio", None)
+    if namespace is not None:
+        for name, value in vars(namespace).items():
+            if name.startswith("_"):
+                continue
+
+            values = value if isinstance(value, (list, tuple)) else [value]
+            for path in values:
+                if not isinstance(path, str):
+                    continue
+                parts = path.replace("\\", "/").split("/")
+                if len(parts) > 1 and parts[-2] == folder:
+                    names.add(name)
+                    break
+
+    return sorted(names, key=renpy.store.natural_sort_key)
 
 
 # Turning choices into text ###################################################
