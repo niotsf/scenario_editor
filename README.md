@@ -227,3 +227,4 @@ Before the first edit in a session, the editor saves a backup in:
 - Custom movement files must use `show target:` and valid Ren'Py ATL syntax.
 - The native text editor is optional; the integrated textarea always remains
   available.
+
