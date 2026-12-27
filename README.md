@@ -126,7 +126,7 @@ Choose:
 The editor loads custom ATL blocks from:
 
 ```text
-game/expr_editor/movements/movement_*.rpy
+game/scenario_editor/movements/movement_*.rpy
 ```
 
 Each movement file is a valid Ren'Py label containing a `show target:` block.

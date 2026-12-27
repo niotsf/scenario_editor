@@ -856,12 +856,12 @@ def available_audio(channel):
 
 
 def available_movement_templates():
-    """[(label, filename)] for movement templates in expr_editor/movements."""
+    """[(label, filename)] for movement templates in scenario_editor/movements."""
     rv = []
     for _dirname, filename in renpy.loader.listdirfiles():
         normalized = filename.replace("\\", "/")
         parts = normalized.split("/")
-        if parts[:2] != ["expr_editor", "movements"]:
+        if parts[:2] != ["scenario_editor", "movements"]:
             continue
         relative = "/".join(parts[2:])
         if not relative.lower().endswith(".rpy"):

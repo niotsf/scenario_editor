@@ -12,7 +12,7 @@ init 100 python in scenario_editor:
     from store import config, renpy
 
     # The name of this folder. If you rename it, change it here and below too.
-    import expr_editor as core
+    import scenario_editor as core
 
     editor = core.editor
 
@@ -193,7 +193,7 @@ init 100 python in scenario_editor:
         config.overlay_screens.append("scenario_editor")
 
     # Never part of a release.
-    store.build.classify("game/expr_editor/**", None)
+    store.build.classify("game/scenario_editor/**", None)
 
 
 style exed_frame is default:
