@@ -724,6 +724,8 @@ screen expression_editor_dialogues(ee, editor):
                         selected editor.dialogue_speaker == i
 
             text "Text"
+            textbutton "Edit text":
+                action Function(ee.do, "open_native_dialogue_editor")
             input:
                 value FieldInputValue(editor, "dialogue_text")
                 xfill True

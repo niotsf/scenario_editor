@@ -12,6 +12,10 @@ import difflib
 import json
 import os
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import time
 import weakref
 
@@ -965,6 +969,175 @@ def dialogue_line(speaker, text):
     if speaker is None:
         return quoted
     return "{} {}".format(speaker, quoted)
+
+
+def native_dialogue_editor(text):
+    """Opens a native multiline text editor. Returns (text, error)."""
+    initial = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="", delete=False
+    )
+    initial.write(text)
+    initial.close()
+    output = None
+
+    try:
+        if sys.platform == "darwin":
+            output = tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="", delete=False
+            )
+            output.close()
+            script = r'''
+                on run argv
+                    set inputPath to item 1 of argv
+                    set outputPath to item 2 of argv
+                    set initialText to read POSIX file inputPath as «class utf8»
+                    try
+                        set resultData to display dialog "Edit dialogue" default answer initialText buttons {"Cancel", "OK"} default button "OK" with title "Dialogue Editor"
+                    on error number -128
+                        error number -128
+                    end try
+                    if button returned of resultData is "OK" then
+                        set outputFile to open for access POSIX file outputPath with write permission
+                        set eof of outputFile to 0
+                        write text returned of resultData to outputFile as «class utf8»
+                        close access outputFile
+                        return "OK"
+                    end if
+                    error number -128
+                end run
+            '''
+            result = subprocess.run(
+                ["osascript", "-e", script, initial.name, output.name],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            if result.returncode != 0:
+                return None, None
+            with open(output.name, "r", encoding="utf-8", newline="") as f:
+                return f.read(), None
+
+        if sys.platform == "win32":
+            output = tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="", delete=False
+            )
+            output.close()
+            powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
+            if powershell is None:
+                return None, "Native editor unavailable: PowerShell was not found."
+
+            input_path = json.dumps(initial.name)
+            output_path = json.dumps(output.name)
+            script = r'''
+                $inputPath = __INPUT__
+                $outputPath = __OUTPUT__
+                $text = [IO.File]::ReadAllText($inputPath)
+                Add-Type -AssemblyName System.Windows.Forms
+                Add-Type -AssemblyName System.Drawing
+                $form = New-Object Windows.Forms.Form
+                $form.Text = "Dialogue Editor"
+                $form.StartPosition = "CenterScreen"
+                $form.MinimumSize = [Drawing.Size]::new(500, 320)
+                $form.Size = [Drawing.Size]::new(700, 500)
+                $textBox = New-Object Windows.Forms.TextBox
+                $textBox.Dock = "Fill"
+                $textBox.Multiline = $true
+                $textBox.WordWrap = $true
+                $textBox.ScrollBars = "Vertical"
+                $textBox.AcceptsReturn = $true
+                $textBox.AcceptsTab = $true
+                $textBox.Text = $text
+                $panel = New-Object Windows.Forms.Panel
+                $panel.Dock = "Bottom"
+                $panel.Height = 45
+                $ok = New-Object Windows.Forms.Button
+                $ok.Text = "OK"
+                $ok.DialogResult = "OK"
+                $ok.Location = [Drawing.Point]::new(470, 8)
+                $ok.Size = [Drawing.Size]::new(90, 28)
+                $cancel = New-Object Windows.Forms.Button
+                $cancel.Text = "Cancel"
+                $cancel.DialogResult = "Cancel"
+                $cancel.Location = [Drawing.Point]::new(370, 8)
+                $cancel.Size = [Drawing.Size]::new(90, 28)
+                $panel.Controls.Add($ok)
+                $panel.Controls.Add($cancel)
+                $form.Controls.Add($textBox)
+                $form.Controls.Add($panel)
+                $form.AcceptButton = $ok
+                $form.CancelButton = $cancel
+                $form.Add_Shown({
+                    $textBox.Focus()
+                    $textBox.SelectionStart = $textBox.Text.Length
+                    $textBox.SelectionLength = 0
+                })
+                if ($form.ShowDialog() -eq [Windows.Forms.DialogResult]::OK) {
+                    [IO.File]::WriteAllText($outputPath, $textBox.Text, [Text.UTF8Encoding]::new($false))
+                    exit 0
+                }
+                exit 1
+            '''
+            script = script.replace("__INPUT__", input_path).replace("__OUTPUT__", output_path)
+            result = subprocess.run(
+                [powershell, "-NoProfile", "-STA", "-Command", script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            if result.returncode != 0:
+                return None, None
+            with open(output.name, "r", encoding="utf-8", newline="") as f:
+                return f.read(), None
+
+        if sys.platform.startswith("linux"):
+            zenity = shutil.which("zenity")
+            if zenity is not None:
+                result = subprocess.run(
+                    [
+                        zenity,
+                        "--text-info",
+                        "--editable",
+                        "--title=Dialogue Editor",
+                        "--filename=" + initial.name,
+                        "--width=700",
+                        "--height=500",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+                if result.returncode != 0:
+                    return None, None
+                return result.stdout, None
+
+            kdialog = shutil.which("kdialog")
+            if kdialog is not None:
+                result = subprocess.run(
+                    [kdialog, "--textinputbox", "Edit dialogue", text, "700x500"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+                if result.returncode != 0:
+                    return None, None
+                return result.stdout, None
+
+            return None, "Native editor unavailable: zenity and kdialog were not found."
+
+        return None, "Native editor unavailable on this platform."
+
+    except (OSError, UnicodeError, subprocess.SubprocessError) as e:
+        return None, "Native editor failed: {}".format(e)
+    finally:
+        try:
+            os.unlink(initial.name)
+        except OSError:
+            pass
+        if output is not None:
+            try:
+                os.unlink(output.name)
+            except OSError:
+                pass
 
 
 def find_quote_end(text, start, q):
@@ -1954,6 +2127,16 @@ class Editor(Transient):
 
     def choose_dialogue_speaker(self, value):
         self.dialogue_speaker = value
+
+    def open_native_dialogue_editor(self):
+        text, error = native_dialogue_editor(self.dialogue_text)
+        if text is not None:
+            self.dialogue_text = text
+            self.message = "Text updated."
+        elif error:
+            self.message = error
+        else:
+            self.message = "Native editor canceled."
 
     def stage_dialogue(self):
         key = self.dialogue_slot_key
