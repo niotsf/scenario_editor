@@ -217,6 +217,9 @@ style exed_button_text is exed_text:
     insensitive_color "#666c7a"
     selected_color "#ffffff"
 
+style exed_input is exed_text:
+    size 12
+
 style exed_vscrollbar is default:
     xsize 8
     yfill True
@@ -724,6 +727,12 @@ screen expression_editor_dialogues(ee, editor):
             input:
                 value FieldInputValue(editor, "dialogue_text")
                 xfill True
+                xmaximum ee.PANEL_WIDTH - 24
+                yminimum 120
+                multiline True
+                arrowkeys True
+                copypaste True
+                layout "tex"
 
             hbox:
                 spacing 4

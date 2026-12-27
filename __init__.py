@@ -484,9 +484,27 @@ class Beat(Transient):
         rv = []
         for s in self.statements + [self.anchor]:
             say = s.node(renpy.ast.Say)
-            if say is None:
+            if say is not None:
+                rv.append(DialogueSlot(s, s.start, 0, say.who, str(say.what), "say"))
                 continue
-            rv.append(DialogueSlot(s, s.start, 0, say.who, str(say.what)))
+
+            n = s.node(renpy.ast.UserStatement)
+            if n is None or n.line.split()[:1] != ["think"]:
+                continue
+            quote = re.search(r'(?P<q>["\'])', n.line)
+            if quote is None:
+                continue
+            q = quote["q"]
+            start = quote.start()
+            end = find_quote_end(n.line, start, q)
+            if end < 0:
+                continue
+            raw = n.line[start : end + 1]
+            try:
+                text = json.loads(raw) if q == '"' else raw[1:-1]
+            except (ValueError, json.JSONDecodeError):
+                text = raw[1:-1]
+            rv.append(DialogueSlot(s, s.start, 0, "think", text, "think"))
         return rv
 
 
@@ -514,13 +532,14 @@ class OutfitSlot(Transient):
 class DialogueSlot(Transient):
     """One dialogue statement in the script."""
 
-    def __init__(self, statement, line, col, speaker, text):
+    def __init__(self, statement, line, col, speaker, text, kind):
         self.statement = statement
         self.line = line
         self.col = col
         self.key = (line, col)
         self.speaker = speaker
         self.text = text
+        self.kind = kind
 
 
 def command_slot(statement, person, emotion):
@@ -943,7 +962,22 @@ def replace_outfit(text, slot, value):
 
 def dialogue_line(speaker, text):
     quoted = json.dumps(text, ensure_ascii=False)
-    return quoted if speaker is None else "{} {}".format(speaker, quoted)
+    if speaker is None:
+        return quoted
+    return "{} {}".format(speaker, quoted)
+
+
+def find_quote_end(text, start, q):
+    """The end of a quoted string, respecting escaped quotes."""
+    end = start + 1
+    while end < len(text):
+        if text[end] == "\\":
+            end += 2
+            continue
+        if text[end] == q:
+            return end
+        end += 1
+    return -1
 
 
 def replace_dialogue(text, slot, speaker, value):
@@ -959,19 +993,7 @@ def replace_dialogue(text, slot, speaker, value):
     triple = text.startswith(q * 3, quote.start())
     length = 3 if triple else 1
     start = quote.start()
-    if triple:
-        end = text.find(q * length, start + length)
-    else:
-        end = start + length
-        while end < len(text):
-            if text[end] == "\\":
-                end += 2
-                continue
-            if text[end] == q:
-                break
-            end += 1
-        if end >= len(text):
-            end = -1
+    end = text.find(q * length, start + length) if triple else find_quote_end(text, start, q)
     if end < 0:
         raise EditError("Could not understand line {}.".format(slot.line))
 
@@ -1818,6 +1840,8 @@ class Editor(Transient):
         return next((i for i in self.dialogue_slots() if i.key == key), None)
 
     def dialogue_speaker_label(self, speaker):
+        if speaker == "think":
+            return "Think"
         if speaker is None:
             return "Narrator"
         person = getattr(renpy.store, speaker, None)
@@ -1827,7 +1851,7 @@ class Editor(Transient):
         return key in self.dialogue_staged
 
     def dialogue_speaker_choices(self):
-        rv = [None] + [
+        rv = [None, "think"] + [
             i.person_name for i in self.characters
         ]
         if self.dialogue_speaker not in rv:
