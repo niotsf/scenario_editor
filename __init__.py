@@ -1816,11 +1816,16 @@ class Editor(Transient):
         self.error = ""
         self.view = None
 
+    def reset_for_line(self):
+        mode = self.mode
+        self.reset()
+        self.mode = mode
+
     # Reading
 
     def toggle(self):
         self.active = not self.active
-        self.reset()
+        self.reset_for_line()
         self.message = ""
         set_preview({})
 
@@ -1846,7 +1851,7 @@ class Editor(Transient):
             return
 
         char_key, side_message = self.char_key, self.message
-        self.reset()
+        self.reset_for_line()
         self.place = place
         self.message = side_message
         set_preview({})
