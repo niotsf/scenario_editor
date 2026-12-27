@@ -9,6 +9,7 @@ belong to the line on screen.
 """
 
 import difflib
+import json
 import os
 import re
 import time
@@ -478,6 +479,16 @@ class Beat(Transient):
                 rv.append(AudioSlot(s, s.start, match.end(), channel, source.group(1)))
         return rv
 
+    def dialogue_slots(self):
+        """The dialogue statements in this beat."""
+        rv = []
+        for s in self.statements + [self.anchor]:
+            say = s.node(renpy.ast.Say)
+            if say is None:
+                continue
+            rv.append(DialogueSlot(s, s.start, 0, say.who, str(say.what)))
+        return rv
+
 
 class Look(Transient):
     """The part of a Person that decides which images are used."""
@@ -498,6 +509,18 @@ class OutfitSlot(Transient):
         self.key = (line, col)
         self.person = person
         self.value = value
+
+
+class DialogueSlot(Transient):
+    """One dialogue statement in the script."""
+
+    def __init__(self, statement, line, col, speaker, text):
+        self.statement = statement
+        self.line = line
+        self.col = col
+        self.key = (line, col)
+        self.speaker = speaker
+        self.text = text
 
 
 def command_slot(statement, person, emotion):
@@ -918,6 +941,56 @@ def replace_outfit(text, slot, value):
     return text[:start] + value + text[start + len(slot.value) :]
 
 
+def dialogue_line(speaker, text):
+    quoted = json.dumps(text, ensure_ascii=False)
+    return quoted if speaker is None else "{} {}".format(speaker, quoted)
+
+
+def replace_dialogue(text, slot, speaker, value):
+    """Replaces the quoted text and speaker in a simple dialogue line."""
+    if len(slot.statement.logical) != 1:
+        raise EditError("This dialogue spans multiple lines and cannot be edited.")
+
+    quote = re.search(r'(?<!\\)(["\'])', text)
+    if quote is None:
+        raise EditError("Could not understand line {}.".format(slot.line))
+
+    q = quote.group(1)
+    triple = text.startswith(q * 3, quote.start())
+    length = 3 if triple else 1
+    start = quote.start()
+    if triple:
+        end = text.find(q * length, start + length)
+    else:
+        end = start + length
+        while end < len(text):
+            if text[end] == "\\":
+                end += 2
+                continue
+            if text[end] == q:
+                break
+            end += 1
+        if end >= len(text):
+            end = -1
+    if end < 0:
+        raise EditError("Could not understand line {}.".format(slot.line))
+
+    indent = re.match(r"^\ufeff?\s*", text).group(0)
+    prefix = text[:start]
+    if speaker is None:
+        prefix = indent
+    elif slot.speaker is None:
+        prefix = indent + speaker + " "
+    elif speaker != slot.speaker:
+        tail = prefix[len(indent):]
+        tail = re.sub(r"^" + re.escape(slot.speaker) + r"\b", "", tail)
+        prefix = indent + speaker + " " + tail.lstrip()
+    else:
+        prefix = text[:start]
+
+    return prefix + json.dumps(value, ensure_ascii=False) + text[end + length :]
+
+
 def replace_body_command(text, commands):
     """Replaces one body-command line by one or more command lines."""
     match = re.match(r"^(\ufeff?\s*)", text)
@@ -946,7 +1019,7 @@ def replace_movement_template(template, person, position, facing):
 
 def build_edits(beat, characters, staged, transition="exchange",
                 background_choice=None, audio_staged=None, outfit_staged=None,
-                body_staged=None, movement_staged=None):
+                body_staged=None, movement_staged=None, dialogue_staged=None):
     """Turns {character key: {slot key or None: value}} into [(start, end, new lines)].
 
     `None` as slot key stands for a new `show` statement."""
@@ -956,6 +1029,7 @@ def build_edits(beat, characters, staged, transition="exchange",
     added = []
     body_added = []
     movement_added = []
+    dialogue_added = []
     generic_added = False
     outfit_added = []
     scene_added = []
@@ -1038,6 +1112,27 @@ def build_edits(beat, characters, staged, transition="exchange",
             if move_transition:
                 line += " with " + move_transition
             movement_added.append(line)
+
+    for key, change in sorted(
+        (dialogue_staged or {}).items(),
+        key=lambda i: (i[0] is not None, repr(i[0]))
+    ):
+        operation, speaker, value = change
+        if key is None:
+            if operation == "edit":
+                dialogue_added.append(dialogue_line(speaker, value))
+            continue
+
+        slot = next((i for i in beat.dialogue_slots() if i.key == key), None)
+        if slot is None:
+            continue
+        if operation == "delete":
+            removed.add(slot.statement.start)
+            continue
+        s = slot.statement
+        _s, lines = edits.setdefault(s.start, (s, list(s.lines)))
+        i = slot.line - s.start
+        lines[i] = replace_dialogue(lines[i], slot, speaker, value)
 
     for char in characters:
         for key, value in sorted(staged.get(char.key, {}).items(), key=lambda i: i[0] or (0, 0), reverse=True):
@@ -1122,7 +1217,7 @@ def build_edits(beat, characters, staged, transition="exchange",
     insert_at, has_with = beat.insert_line()
 
     generic_added = generic_added or bool(body_added or outfit_added or added)
-    added = scene_added + body_added + outfit_added + movement_added + added
+    added = scene_added + body_added + outfit_added + movement_added + dialogue_added + added
     if added:
         lines = [indent + i + eol for i in added]
         if not has_with and generic_added:
@@ -1482,6 +1577,7 @@ class Editor(Transient):
         self.outfit_staged = {}
         self.body_staged = {}
         self.movement_staged = {}
+        self.dialogue_staged = {}
         self.mode = "expressions"
         self.background_choice = None
         self.audio_staged = {}
@@ -1501,6 +1597,9 @@ class Editor(Transient):
         self.movement_facing = None
         self.movement_transition = "move"
         self.movement_template = None
+        self.dialogue_slot_key = None
+        self.dialogue_speaker = None
+        self.dialogue_text = ""
         self.error = ""
         self.view = None
 
@@ -1588,6 +1687,7 @@ class Editor(Transient):
     def has_staged(self):
         return bool(
             self.staged or self.outfit_staged or self.body_staged or self.movement_staged
+            or self.dialogue_staged
             or self.background_choice is not None or self.audio_staged
         )
 
@@ -1711,6 +1811,29 @@ class Editor(Transient):
             ),
         )
 
+    def dialogue_slots(self):
+        return self.beat.dialogue_slots()
+
+    def dialogue_slot(self, key):
+        return next((i for i in self.dialogue_slots() if i.key == key), None)
+
+    def dialogue_speaker_label(self, speaker):
+        if speaker is None:
+            return "Narrator"
+        person = getattr(renpy.store, speaker, None)
+        return str(getattr(person, "name", None) or speaker)
+
+    def dialogue_staged_for(self, key):
+        return key in self.dialogue_staged
+
+    def dialogue_speaker_choices(self):
+        rv = [None] + [
+            i.person_name for i in self.characters
+        ]
+        if self.dialogue_speaker not in rv:
+            rv.append(self.dialogue_speaker)
+        return rv
+
     def body_preview_for(self, char):
         begin = next(
             (
@@ -1789,6 +1912,43 @@ class Editor(Transient):
 
     def choose_movement_template(self, value):
         self.movement_template = value
+
+    def select_dialogue(self, key):
+        self.dialogue_slot_key = key
+        change = self.dialogue_staged.get(key)
+        if change and change[0] == "edit":
+            self.dialogue_speaker = change[1]
+            self.dialogue_text = change[2]
+            return
+        slot = self.dialogue_slot(key)
+        if slot:
+            self.dialogue_speaker = slot.speaker
+            self.dialogue_text = slot.text
+        else:
+            self.dialogue_speaker = self.char.person_name if self.char else None
+            self.dialogue_text = ""
+
+    def choose_dialogue_speaker(self, value):
+        self.dialogue_speaker = value
+
+    def stage_dialogue(self):
+        key = self.dialogue_slot_key
+        if not self.dialogue_text.strip():
+            self.message = "Dialogue text cannot be empty."
+            return
+        self.dialogue_staged[key] = ("edit", self.dialogue_speaker, self.dialogue_text)
+        self.message = ""
+
+    def delete_dialogue(self):
+        if self.dialogue_slot_key is None:
+            self.dialogue_staged.pop(None, None)
+        else:
+            self.dialogue_staged[self.dialogue_slot_key] = ("delete", None, None)
+        self.message = ""
+
+    def clear_dialogue(self):
+        self.dialogue_staged.pop(self.dialogue_slot_key, None)
+        self.message = ""
 
     def choose_body_emotion(self, value):
         self.body_emotion = (value, False)
@@ -1947,6 +2107,9 @@ class Editor(Transient):
             self.movement_facing = None
             self.movement_transition = "move"
             self.movement_template = None
+            self.dialogue_slot_key = None
+            self.dialogue_speaker = self.char.person_name
+            self.dialogue_text = ""
         slots = self.char.slots
         self.select_slot(slots[0].key if slots else None)
 
@@ -2040,6 +2203,7 @@ class Editor(Transient):
         self.outfit_staged = {}
         self.body_staged = {}
         self.movement_staged = {}
+        self.dialogue_staged = {}
         self.background_choice = None
         self.audio_staged = {}
         self.message = ""
@@ -2057,6 +2221,7 @@ class Editor(Transient):
             self.outfit_staged,
             self.body_staged,
             self.movement_staged,
+            self.dialogue_staged,
         )
 
     def diff(self):
@@ -2074,6 +2239,7 @@ class Editor(Transient):
             repr(self.outfit_staged),
             repr(self.body_staged),
             repr(self.movement_staged),
+            repr(self.dialogue_staged),
             self.background_choice,
             repr(self.audio_staged),
         )
@@ -2130,6 +2296,7 @@ class Editor(Transient):
         self.outfit_staged = {}
         self.body_staged = {}
         self.movement_staged = {}
+        self.dialogue_staged = {}
         self.background_choice = None
         self.audio_staged = {}
         self.hover = None

@@ -293,6 +293,7 @@ screen expression_editor():
                         textbutton "Outfits" action Function(ee.do, "select_mode", "outfits") selected editor.mode == "outfits"
                         textbutton "Body" action Function(ee.do, "select_mode", "body") selected editor.mode == "body"
                         textbutton "Movement" action Function(ee.do, "select_mode", "movement") selected editor.mode == "movement"
+                        textbutton "Dialogues" action Function(ee.do, "select_mode", "dialogues") selected editor.mode == "dialogues"
                         textbutton "Background" action Function(ee.do, "select_mode", "background") selected editor.mode == "background"
                         textbutton "Sound" action Function(ee.do, "select_mode", "sound") selected editor.mode == "sound"
                         textbutton "Music" action Function(ee.do, "select_mode", "music") selected editor.mode == "music"
@@ -315,6 +316,8 @@ screen expression_editor():
                         text "There are no characters on screen."
                     elif editor.mode == "movement":
                         null
+                    elif editor.mode == "dialogues":
+                        null
                     elif editor.mode == "background":
                         use expression_editor_background(ee, editor)
                     else:
@@ -326,6 +329,8 @@ screen expression_editor():
                         use expression_editor_body(ee, editor, char)
                     elif editor.mode == "movement" and char:
                         use expression_editor_movement(ee, editor, char)
+                    elif editor.mode == "dialogues":
+                        use expression_editor_dialogues(ee, editor)
                     elif editor.mode == "expressions" and char and editor.pose in poses:
                         use expression_editor_grid(ee, editor, char, poses[editor.pose])
                     elif editor.mode == "outfits" and char:
@@ -677,6 +682,60 @@ screen expression_editor_movement(ee, editor, char):
                 textbutton "No change":
                     action Function(ee.do, "clear_movement")
                     sensitive editor.movement_staged_for(char)
+
+
+screen expression_editor_dialogues(ee, editor):
+    style_prefix "exed"
+
+    viewport:
+        xfill True
+        yfill True
+        mousewheel True
+        draggable True
+        scrollbars "vertical"
+
+        vbox:
+            spacing 8
+
+            text "Dialogues"
+            hbox:
+                box_wrap True
+                spacing 4
+                box_wrap_spacing 4
+                textbutton "New":
+                    action Function(ee.do, "select_dialogue", None)
+                    selected editor.dialogue_slot_key is None
+                for i in editor.dialogue_slots():
+                    textbutton "[editor.dialogue_speaker_label(i.speaker)!q]: [i.text!q]" + ("*" if editor.dialogue_staged_for(i.key) else ""):
+                        action Function(ee.do, "select_dialogue", i.key)
+                        selected editor.dialogue_slot_key == i.key
+
+            text "Speaker"
+            hbox:
+                box_wrap True
+                spacing 4
+                box_wrap_spacing 4
+                for i in editor.dialogue_speaker_choices():
+                    textbutton ("Narrator" if i is None else editor.dialogue_speaker_label(i)):
+                        action Function(ee.do, "choose_dialogue_speaker", i)
+                        selected editor.dialogue_speaker == i
+
+            text "Text"
+            input:
+                value FieldInputValue(editor, "dialogue_text")
+                xfill True
+
+            hbox:
+                spacing 4
+                textbutton "Apply":
+                    action Function(ee.do, "stage_dialogue")
+                    sensitive editor.dialogue_text.strip()
+                textbutton "Delete":
+                    action Function(ee.do, "delete_dialogue")
+                    sensitive editor.dialogue_slot_key is not None
+                textbutton "No change":
+                    action Function(ee.do, "clear_dialogue")
+                    sensitive editor.dialogue_staged_for(editor.dialogue_slot_key)
 
 
 screen expression_editor_background(ee, editor):
