@@ -1,13 +1,13 @@
-# Expression Editor for Student Transfer. Press F6 in-game to open.
+# Scenario Editor for Student Transfer. Press F6 in-game to open.
 # Remove this folder to remove the mod.
 
-python early in expression_editor:
+python early in scenario_editor:
     import time
 
     loaded_at = time.time()
 
 
-init 100 python in expression_editor:
+init 100 python in scenario_editor:
     import store
     from store import config, renpy
 
@@ -49,10 +49,10 @@ init 100 python in expression_editor:
 
     # The panel has a layer of its own, above the game, so that the game can be
     # made smaller without it.
-    LAYER = "expression_editor"
+    LAYER = "scenario_editor"
 
     def is_docked():
-        return editor.active and editor.docked and renpy.get_screen("expression_editor") is not None
+        return editor.active and editor.docked and renpy.get_screen("scenario_editor") is not None
 
     def backdrop(d):
         """Fills the space around the game. For the lowest layer."""
@@ -181,8 +181,8 @@ init 100 python in expression_editor:
 
     if config.developer:
         core.start(loaded_at)
-        config.keymap["expression_editor"] = HOTKEY
-        config.underlay.append(renpy.Keymap(expression_editor=toggle))
+        config.keymap["scenario_editor"] = HOTKEY
+        config.underlay.append(renpy.Keymap(scenario_editor=toggle))
         config.start_interact_callbacks.append(editor.sync)
         # None is everything in config.layers together.
         for i in [None] + config.bottom_layers + config.top_layers:
@@ -190,7 +190,7 @@ init 100 python in expression_editor:
         config.layer_transforms[(config.bottom_layers + [None])[0]].append(backdrop)
         config.top_layers.append(LAYER)
         config.context_clear_layers.append(LAYER)
-        config.overlay_screens.append("expression_editor")
+        config.overlay_screens.append("scenario_editor")
 
     # Never part of a release.
     store.build.classify("game/expr_editor/**", None)
@@ -230,15 +230,15 @@ style exed_vscrollbar is default:
     unscrollable "hide"
 
 
-screen expression_editor():
-    layer "expression_editor"
+screen scenario_editor():
+    layer "scenario_editor"
     zorder 1000
 
-    $ ee = expression_editor
+    $ ee = scenario_editor
     $ editor = ee.editor
 
     if editor.active and config.skipping:
-        use expression_editor_skipping(ee, editor)
+        use scenario_editor_skipping(ee, editor)
 
     elif editor.active:
         # Skipping can stop halfway an interaction.
@@ -279,7 +279,7 @@ screen expression_editor():
                         if editor.beat:
                             text "[editor.beat.script.path.replace(chr(92), '/').rpartition('/')[2]!q]:[editor.beat.anchor.start]" yalign 0.5
                         else:
-                            text "Expression Editor" yalign 0.5
+                            text "Scenario Editor" yalign 0.5
                         hbox:
                             xalign 1.0
                             spacing 6
@@ -306,11 +306,11 @@ screen expression_editor():
                     elif editor.mode == "expressions" and not char:
                         text "There are no characters on screen."
                     elif editor.mode == "expressions":
-                        use expression_editor_character(ee, editor, char, poses)
+                        use scenario_editor_character(ee, editor, char, poses)
                     elif editor.mode == "outfits" and not char:
                         text "There are no characters on screen."
                     elif editor.mode == "outfits":
-                        use expression_editor_outfits(ee, editor, char)
+                        use scenario_editor_outfits(ee, editor, char)
                     elif editor.mode == "body" and not char:
                         text "There are no characters on screen."
                     elif editor.mode == "body":
@@ -322,32 +322,32 @@ screen expression_editor():
                     elif editor.mode == "dialogues":
                         null
                     elif editor.mode == "background":
-                        use expression_editor_background(ee, editor)
+                        use scenario_editor_background(ee, editor)
                     else:
-                        use expression_editor_audio(ee, editor, editor.mode)
+                        use scenario_editor_audio(ee, editor, editor.mode)
 
                 # Fills the space, so the buttons below stay in place.
                 fixed:
                     if editor.mode == "body" and char:
-                        use expression_editor_body(ee, editor, char)
+                        use scenario_editor_body(ee, editor, char)
                     elif editor.mode == "movement" and char:
-                        use expression_editor_movement(ee, editor, char)
+                        use scenario_editor_movement(ee, editor, char)
                     elif editor.mode == "dialogues":
-                        use expression_editor_dialogues(ee, editor)
+                        use scenario_editor_dialogues(ee, editor)
                     elif editor.mode == "expressions" and char and editor.pose in poses:
-                        use expression_editor_grid(ee, editor, char, poses[editor.pose])
+                        use scenario_editor_grid(ee, editor, char, poses[editor.pose])
                     elif editor.mode == "outfits" and char:
-                        use expression_editor_outfits_grid(ee, editor, char)
+                        use scenario_editor_outfits_grid(ee, editor, char)
                     elif editor.mode == "background":
-                        use expression_editor_background_grid(ee, editor)
+                        use scenario_editor_background_grid(ee, editor)
                     elif editor.mode in ("sound", "music"):
-                        use expression_editor_audio_grid(ee, editor, editor.mode)
+                        use scenario_editor_audio_grid(ee, editor, editor.mode)
 
                 vbox:
                     spacing 6
 
                     if editor.has_staged() and not editor.docked:
-                        use expression_editor_diff(ee, editor.diff())
+                        use scenario_editor_diff(ee, editor.diff())
 
                     if editor.message:
                         text "[editor.message!q]" color "#ffd479"
@@ -360,11 +360,11 @@ screen expression_editor():
                         textbutton "Replay" action Function(ee.replay) sensitive (not editor.has_staged())
 
         if editor.docked:
-            use expression_editor_script(ee, editor)
+            use scenario_editor_script(ee, editor)
 
 
 # Shown while skipping, to not slow it down.
-screen expression_editor_skipping(ee, editor):
+screen scenario_editor_skipping(ee, editor):
     style_prefix "exed"
 
     frame:
@@ -376,7 +376,7 @@ screen expression_editor_skipping(ee, editor):
 
 
 # The script up to the current line, below the docked game. Includes the diff.
-screen expression_editor_script(ee, editor):
+screen scenario_editor_script(ee, editor):
     style_prefix "exed"
 
     frame:
@@ -417,7 +417,7 @@ screen expression_editor_script(ee, editor):
 
 
 # The lines that Save is going to change.
-screen expression_editor_diff(ee, lines):
+screen scenario_editor_diff(ee, lines):
     style_prefix "exed"
 
     frame:
@@ -439,7 +439,7 @@ screen expression_editor_diff(ee, lines):
                         color ee.DIFF_COLORS[sign]
 
 
-screen expression_editor_character(ee, editor, char, poses):
+screen scenario_editor_character(ee, editor, char, poses):
     style_prefix "exed"
 
     $ value = editor.value()
@@ -489,7 +489,7 @@ screen expression_editor_character(ee, editor, char, poses):
         text "The running animation will still change this expression by itself." color "#ffd479"
 
 
-screen expression_editor_outfits(ee, editor, char):
+screen scenario_editor_outfits(ee, editor, char):
     style_prefix "exed"
 
     hbox:
@@ -510,7 +510,7 @@ screen expression_editor_outfits(ee, editor, char):
     text "Current: " + editor.outfit_value(char)
 
 
-screen expression_editor_body(ee, editor, char):
+screen scenario_editor_body(ee, editor, char):
     style_prefix "exed"
 
     viewport:
@@ -609,7 +609,7 @@ screen expression_editor_body(ee, editor, char):
                     sensitive editor.body_staged_for(char)
 
 
-screen expression_editor_movement(ee, editor, char):
+screen scenario_editor_movement(ee, editor, char):
     style_prefix "exed"
 
     viewport:
@@ -687,7 +687,7 @@ screen expression_editor_movement(ee, editor, char):
                     sensitive editor.movement_staged_for(char)
 
 
-screen expression_editor_dialogues(ee, editor):
+screen scenario_editor_dialogues(ee, editor):
     style_prefix "exed"
 
     viewport:
@@ -749,7 +749,7 @@ screen expression_editor_dialogues(ee, editor):
                     sensitive editor.dialogue_staged_for(editor.dialogue_slot_key)
 
 
-screen expression_editor_background(ee, editor):
+screen scenario_editor_background(ee, editor):
     style_prefix "exed"
 
     text "Current: " + (editor.background_value() or "none")
@@ -761,7 +761,7 @@ screen expression_editor_background(ee, editor):
             selected editor.background_choice is None
 
 
-screen expression_editor_background_grid(ee, editor):
+screen scenario_editor_background_grid(ee, editor):
     style_prefix "exed"
 
     $ value = editor.background_value()
@@ -790,7 +790,7 @@ screen expression_editor_background_grid(ee, editor):
                         outlines [(1, "#000", 0, 0)]
 
 
-screen expression_editor_audio(ee, editor, channel):
+screen scenario_editor_audio(ee, editor, channel):
     style_prefix "exed"
 
     $ slots = editor.audio_slots(channel)
@@ -819,7 +819,7 @@ screen expression_editor_audio(ee, editor, channel):
             selected (channel, editor.audio_slot_key) not in editor.audio_staged
 
 
-screen expression_editor_audio_grid(ee, editor, channel):
+screen scenario_editor_audio_grid(ee, editor, channel):
     style_prefix "exed"
 
     $ value = editor.audio_value()
@@ -850,7 +850,7 @@ screen expression_editor_audio_grid(ee, editor, channel):
                                 yalign 0.5
 
 
-screen expression_editor_grid(ee, editor, char, emotions):
+screen scenario_editor_grid(ee, editor, char, emotions):
     style_prefix "exed"
 
     $ shown = editor.shown_value()
@@ -875,7 +875,7 @@ screen expression_editor_grid(ee, editor, char, emotions):
                 text i.rpartition("_")[2] size (16 if editor.zoomed else 12) align (1.0, 1.0) outlines [(2, "#000", 0, 0)]
 
 
-screen expression_editor_outfits_grid(ee, editor, char):
+screen scenario_editor_outfits_grid(ee, editor, char):
     style_prefix "exed"
 
     $ shown = editor.shown_value()

@@ -1,4 +1,4 @@
-# Student Transfer Expression Editor
+# Student Transfer Scenario Editor
 
 To install: copy the `expr_editor` folder into `game/`.
 

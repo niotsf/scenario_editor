@@ -1,4 +1,4 @@
-"""Expression Editor for Student Transfer: script reading and writing.
+"""Scenario Editor for Student Transfer: script reading and writing.
 
 This is a plain Python module on purpose. Classes and containers created in
 .rpy files take part in rollback, and the editor's own state must survive it.
@@ -22,7 +22,7 @@ import weakref
 import renpy
 import renpy.exports
 from char_sprites import CharacterSprite, Person
-from character import FacingLeft  # noqa: F401 (used by expression_editor.rpy)
+from character import FacingLeft  # noqa: F401 (used by scenario_editor.rpy)
 
 # When the script was loaded. Files changed after this moment no longer match
 # what Ren'Py is running. Set by `start`.
@@ -1578,7 +1578,7 @@ def backup(script):
     """Keeps the version of the file from before the first edit of this session."""
     if script.path in backed_up:
         return
-    folder = os.path.join(renpy.config.savedir or renpy.config.basedir, "expression_editor_backups")
+    folder = os.path.join(renpy.config.savedir or renpy.config.basedir, "scenario_editor_backups")
     os.makedirs(folder, exist_ok=True)
     name = "{}-{}.txt".format(script.filename.replace("/", "_"), time.strftime("%Y%m%d-%H%M%S"))
     with open(os.path.join(folder, name), "w", encoding="utf-8", newline="") as f:
@@ -1682,7 +1682,7 @@ drawn = weakref.WeakValueDictionary()
 
 
 def install_preview():
-    if hasattr(CharacterSprite, "_expression_editor_original"):
+    if hasattr(CharacterSprite, "_scenario_editor_original"):
         return
 
     original = CharacterSprite._get_objects_and_images
@@ -1701,7 +1701,7 @@ def install_preview():
         finally:
             self.emotion, self.blushing, person.outfit, person.body = saved
 
-    CharacterSprite._expression_editor_original = original
+    CharacterSprite._scenario_editor_original = original
     CharacterSprite._get_objects_and_images = _get_objects_and_images
 
 
