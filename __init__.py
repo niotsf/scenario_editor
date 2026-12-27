@@ -990,16 +990,34 @@ def native_dialogue_editor(text):
                 on run argv
                     set inputPath to item 1 of argv
                     set outputPath to item 2 of argv
-                    set initialText to read POSIX file inputPath as «class utf8»
+                    try
+                        set initialText to read POSIX file inputPath as «class utf8»
+                    on error
+                        set initialText to ""
+                    end try
+                    set emptySentinel to "​"
+                    if initialText is "" then
+                        set initialText to emptySentinel
+                    end if
                     try
                         set resultData to display dialog "Edit dialogue" default answer initialText buttons {"Cancel", "OK"} default button "OK" with title "Dialogue Editor"
                     on error number -128
                         error number -128
                     end try
                     if button returned of resultData is "OK" then
-                        set outputFile to open for access POSIX file outputPath with write permission
+                        set resultText to text returned of resultData
+                        if resultText is "" then
+                            set resultText to ""
+                        else if resultText is emptySentinel then
+                            set resultText to ""
+                        else if resultText starts with emptySentinel then
+                            set resultText to text 2 thru -1 of resultText
+                        end if
+                        set outputFile to open for access outputPath with write permission
                         set eof of outputFile to 0
-                        write text returned of resultData to outputFile as «class utf8»
+                        if resultText is not "" then
+                            write resultText to outputFile as «class utf8»
+                        end if
                         close access outputFile
                         return "OK"
                     end if
