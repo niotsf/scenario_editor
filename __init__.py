@@ -1910,6 +1910,8 @@ class Editor(Transient):
         )
 
     def background_original(self):
+        if self.beat is None:
+            return current_background()
         slot = self.beat.background_slot()
         return slot.value if slot else current_background()
 
