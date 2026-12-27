@@ -7,7 +7,7 @@ running.
 
 ## Installation
 
-Copy the `expr_editor` folder into the game's `game/` directory.
+Copy the `scenario_editor` folder into the game's `game/` directory.
 
 ## Opening the editor
 
